@@ -2,6 +2,7 @@
 from datetime import date
 
 from django.db.models import Count, Exists, OuterRef, Prefetch
+from django.utils import timezone
 
 from .financial_totals import money_columns
 from ..forms import FINANCIAL_PENDING_KINDS
@@ -84,5 +85,12 @@ def prepare_rows(rows, user):
         if row.table_effective is None:
             row.table_effective = historical_date(raw.get("data_cancelamento_confirmado"))
         row.effective_review = row.table_effective is None and bool(raw.get("data_cancelamento_confirmado"))
+        row.table_cancellation = row.table_effective
+        row.cancellation_from_completion = (row.table_effective is None and not row.effective_review
+                                            and row.stage == "COMPLETED" and row.table_completed is not None)
+        if row.cancellation_from_completion:
+            completed = (timezone.localtime(row.table_completed) if timezone.is_aware(row.table_completed)
+                         else row.table_completed)
+            row.table_cancellation = completed.date()
         row.finance = money_columns(row.table_obligations, financial_pending.get(row.pk, [])) if can_finance else None
     return rows
