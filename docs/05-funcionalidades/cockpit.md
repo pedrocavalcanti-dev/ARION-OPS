@@ -6,13 +6,22 @@ O OTRS/CMDB permanece como fonte oficial. O Cockpit não consulta o OTRS remoto 
 
 ## Acesso e proteção dos dados
 
-A página está disponível em `/cockpit/`; a consulta JSON usa `/api/analytics/query/`, as exportações usam `/api/analytics/export/`, a análise histórica da planta usa `/api/analytics/plant-history/` e as consultas salvas usam `/api/analytics/saved-views/`.
+A página está disponível em `/cockpit/`; a consulta JSON usa `/api/analytics/query/`, a busca inteligente de facetas usa `/api/analytics/search/`, o detalhamento diário do calendário usa `/api/analytics/day-detail/`, a consulta pontual de backlog usa `/api/analytics/backlog-at/`, as exportações usam `/api/analytics/export/`, a análise histórica da planta usa `/api/analytics/plant-history/` e as consultas salvas usam `/api/analytics/saved-views/`.
 
 Na barra de ações do Cockpit, o botão **Planta × Chamados** abre o mesmo modal de análise da planta disponível no Dashboard (`Visão geral`, `Evolução histórica` e `Comparação por período`), sincronizando automaticamente o período, projeto/cliente, UF e opções de cancelados/improcedentes atualmente aplicados no Cockpit — garantindo paridade absoluta entre os dois módulos sem alterar os gráficos existentes do Cockpit.
 
 A permissão de acesso ao Cockpit é verificada no backend. O Data Scope é aplicado antes de filtros, agregações, rankings, paginação e exportação. A interface não concede acesso a operadoras, projetos, tickets ou vínculos fora do escopo autorizado.
 
 Consultas salvas pertencem ao usuário autenticado. Seus filtros e opções são reaplicados pelo serviço central sob o scope e as permissões atuais.
+
+## Cockpit 2.0 — Navegação histórica, busca inteligente e ledger de backlog
+
+A revisão **Cockpit 2.0** (release **1.4.2**) introduz quatro garantias operacionais sem alterar os contratos existentes de RBAC e Data Scope:
+
+1. **Navegação histórica ilimitada por disponibilidade:** o operador pode navegar por qualquer mês/ano com histórico disponível ou consultar intervalos personalizados atravessando anos diferentes. A janela inicial continua enxuta para desempenho, mas não bloqueia acesso a meses fora dos últimos 12 meses. Períodos com zero real, dias futuros e períodos sem cobertura histórica são diferenciados explicitamente.
+2. **Busca e filtros inteligentes (`/api/analytics/search/`):** experiência pesquisável inspirada no Mapa GEO cobrindo **Projeto canônico** (`PROJETO BB` → `BANCO DO BRASIL`, `BDN BRADESCO` → `BRADESCO`, `ECT` → `CORREIOS`, etc.), **Cliente contratante**, **Operadora/ISP**, **UF**, **Cidade** (deduplicada sem acentuação), **Designação/Circuito** e **Número do chamado**, com filtros combináveis e Data Scope aplicado no backend antes de retornar opções e agregações.
+3. **Ledger exato de backlog (`Backlog final = Backlog inicial + Entradas − Saídas`):** o backlog representa o saldo de chamados operacionalmente pendentes (`OPEN` + `PENDING`), e nunca a soma acumulada de criações ou soma de backlogs diários. As entradas contemplam criações elegíveis, reaberturas e transferências para dentro do escopo; as saídas contemplam resoluções, cancelamentos e transferências para fora do escopo. O backlog inicial de um dia/mês coincide com o backlog final do dia/mês imediatamente anterior; transferências internas entre `NOC - ATACADO` e `NOC - TRIAGEM` são fundidas no mesmo intervalo contínuo e não geram entrada/saída artificial na operação unificada NOC.
+4. **Calendário mensal com 3 métricas e detalhamento diário (`/api/analytics/day-detail/`):** o calendário permite alternar entre **Novos chamados**, **Resolvidos** e **Backlog ao final do dia**. Ao clicar em um dia, o modal exibe backlog inicial, novos, resolvidos, demais entradas/saídas, backlog final ou parcial (no dia corrente) e a lista de chamados autorizados. A **média diária** divide exclusivamente pelos dias já decorridos dentro do período selecionado, sem incluir dias futuros no denominador.
 
 ## Como a consulta é composta
 

@@ -10,17 +10,26 @@ PROJECT_ALIASES = {
     "BRADESCO": "BRADESCO",
     "PROJETO BRADESCO": "BRADESCO",
     "BB": "BANCO DO BRASIL",
+    "BCO BRASIL": "BANCO DO BRASIL",
     "PROJETO BB": "BANCO DO BRASIL",
     "BANCO DO BRASIL": "BANCO DO BRASIL",
+    "CEF": "CAIXA ECONÔMICA",
+    "PROJETO CEF": "CAIXA ECONÔMICA",
+    "CAIXA": "CAIXA ECONÔMICA",
+    "CAIXA ECONOMICA": "CAIXA ECONÔMICA",
+    "CAIXA ECONOMICA FEDERAL": "CAIXA ECONÔMICA",
+    "PROJETO CAIXA": "CAIXA ECONÔMICA",
     "BANCO CSF": "CARREFOUR",
     "PROJETO CARREFOUR": "CARREFOUR",
     "CARREFOUR": "CARREFOUR",
     "FUST UBS": "FUST",
     "PROJETO FUST": "FUST",
     "FUST": "FUST",
+    "ECT": "CORREIOS",
     "PROJETO CORREIOS": "CORREIOS",
     "CORREIOS": "CORREIOS",
     "BOTICARIO": "O BOTICÁRIO",
+    "O BOTICARIO": "O BOTICÁRIO",
     "O BOTICÁRIO": "O BOTICÁRIO",
 }
 
@@ -56,11 +65,31 @@ def display_project_name(value):
 def project_alias_groups(raw_names):
     """Group a small distinct project catalog and retain its source spellings."""
     grouped = {}
+    labels = {}
     for raw in raw_names:
         if not str(raw or "").strip():
             continue
-        grouped.setdefault(canonical_project_name(raw), set()).add(raw)
+        canonical = canonical_project_name(raw)
+        key = project_comparison_key(canonical)
+        if key not in labels:
+            labels[key] = canonical
+        grouped.setdefault(labels[key], set()).add(raw)
     return {
         canonical: tuple(sorted(values, key=lambda value: (value.casefold(), value)))
         for canonical, values in grouped.items()
     }
+
+
+def matching_raw_projects(raw_names, requested):
+    """Return every raw spelling in ``raw_names`` matching ``requested`` canonically."""
+    target_key = project_comparison_key(canonical_project_name(requested))
+    if not target_key:
+        return ()
+    return tuple(sorted(
+        {
+            raw for raw in raw_names
+            if str(raw or "").strip()
+            and project_comparison_key(canonical_project_name(raw)) == target_key
+        },
+        key=lambda value: (value.casefold(), value),
+    ))

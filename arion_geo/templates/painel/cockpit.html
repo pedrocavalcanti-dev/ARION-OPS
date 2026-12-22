@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{% static 'css/painel/cockpit.css' %}">
 {% endblock %}
 {% block content %}
-<section class="dashboard-page cockpit" data-cockpit data-initial-loading="true" data-results-ready="false" data-default-start="{{ default_start }}" data-default-end="{{ default_end }}" data-query-url="{% url 'analytics-query' %}" data-saved-url="{% url 'analytics-saved-views' %}" data-export-url="{% url 'analytics-export' %}" aria-labelledby="cockpit-title">
+<section class="dashboard-page cockpit" data-cockpit data-initial-loading="true" data-results-ready="false" data-default-start="{{ default_start }}" data-default-end="{{ default_end }}" data-query-url="{% url 'analytics-query' %}" data-search-url="{% url 'analytics-search' %}" data-day-detail-url="{% url 'analytics-day-detail' %}" data-saved-url="{% url 'analytics-saved-views' %}" data-export-url="{% url 'analytics-export' %}" aria-labelledby="cockpit-title">
   {% csrf_token %}
   <header class="cockpit-heading brand-decoration brand-decoration--minimal">
     <div class="cockpit-heading-copy"><p class="section-kicker">NOC ATACADO <span>/</span> COCKPIT</p><h1 id="cockpit-title">Explore os tickets da opera&ccedil;&atilde;o</h1><div class="cockpit-context-switch" role="group" aria-label="Contexto do Cockpit"><button type="button" data-scope="support" aria-pressed="true">Suporte</button><button type="button" data-scope="cancellation" aria-pressed="false">Cancelamentos</button><button type="button" data-scope="general" aria-pressed="false">Geral</button></div><p data-scope-description>Suporte operacional da fila NOC - ATACADO.</p><span class="source-badge" data-source-badge aria-live="polite"><i aria-hidden="true"></i><span data-source-badge-label>Dados CMDB e OTRS sincronizados</span></span></div>
@@ -17,6 +17,23 @@
     </aside>
   </header>
   <section class="cockpit-query-panel" aria-label="Consulta">
+    <div class="cockpit-smart-bar">
+      <div class="cockpit-smart-search-wrap">
+        <label class="cockpit-smart-search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.8"/><path d="m13.2 13.2 4 4"/></svg>
+          <input type="search" data-smart-search maxlength="120" autocomplete="off" placeholder="Buscar projeto, cliente, operadora/ISP, UF, cidade, circuito ou chamado..." aria-label="Busca inteligente de filtros do Cockpit" role="combobox" aria-expanded="false" aria-controls="cockpit-search-results" aria-autocomplete="list">
+          <kbd>/</kbd>
+        </label>
+        <div id="cockpit-search-results" class="cockpit-search-results" data-smart-search-results role="listbox" aria-label="Sugest&otilde;es de filtro" hidden></div>
+      </div>
+      <div class="cockpit-period-presets" role="group" aria-label="Atalhos de per&iacute;odo">
+        <button type="button" data-period-preset="today">Hoje</button>
+        <button type="button" data-period-preset="last_7">7 dias</button>
+        <button type="button" data-period-preset="this_month">Este m&ecirc;s</button>
+        <button type="button" data-period-preset="last_month">M&ecirc;s anterior</button>
+        <button type="button" data-period-preset="last_12m">12 meses</button>
+      </div>
+    </div>
     <div class="cockpit-query-tools">
       <div class="quick-queries" role="group" aria-label="Consultas r&aacute;pidas">
         <span>Consultas r&aacute;pidas</span>
@@ -46,19 +63,23 @@
       <div class="cockpit-primary-filters">
         <label>M&eacute;trica<select name="metric"><option value="tickets" title="O status exibido &eacute; o atual dos tickets criados no per&iacute;odo.">Tickets criados no per&iacute;odo</option><option value="backlog">Backlog atual</option><option value="open_tickets">Em atendimento</option><option value="pending_tickets">Pendentes</option><option value="scheduled_tickets">Agendados</option><option value="resolved_tickets">Resolvidos no per&iacute;odo</option><option value="canceled_tickets">Cancelados</option><option value="links_affected">Links afetados</option><option value="recurrences">Links reincidentes</option></select></label>
         <label>De<input type="date" name="start" required></label><label>At&eacute;<input type="date" name="end" required></label>
-        <label>Motivo<select name="termination_reason" data-option="termination_reason"><option value="all">Todos</option></select></label>
-        <label data-scope-filter="stage" hidden>Etapa<select name="stage" data-option="stage"><option value="all">Todas</option></select></label>
-        <label>Provedor<select name="provider" data-option="provider"><option value="all">Todos</option></select></label>
-        <label data-scope-filter="origin" hidden>Origem<select name="origin" data-option="origin"><option value="all">Todas</option></select></label>
-        <label>Status atual<select name="status" data-option="status"><option value="all">Todos</option></select></label>
+        <label>Projeto<select name="project" data-option="project"><option value="all">Todos</option></select></label>
+        <label>Cliente contratante<select name="client" data-option="client"><option value="all">Todos</option></select></label>
+        <label>Operadora / ISP<select name="provider" data-option="provider"><option value="all">Todos</option></select></label>
       </div>
       <details class="cockpit-more-filters" data-more-filters><summary><span data-more-label>Mais filtros</span></summary><div>
-        <label>Status de origem<select name="source_state" data-option="source_state"><option value="all">Todos</option></select></label>
+        <label>Status atual<select name="status" data-option="status"><option value="all">Todos</option></select></label>
+        <label>Motivo<select name="termination_reason" data-option="termination_reason"><option value="all">Todos</option></select></label>
+        <label data-scope-filter="stage" hidden>Etapa<select name="stage" data-option="stage"><option value="all">Todas</option></select></label>
+        <label data-scope-filter="origin" hidden>Origem<select name="origin" data-option="origin"><option value="all">Todas</option></select></label>
         <label>UF<select name="uf" data-option="uf"><option value="all">Todas</option></select></label>
+        <label>Cidade<select name="city" data-option="city"><option value="all">Todas</option></select></label>
+        <label>Circuito / Designa&ccedil;&atilde;o<input type="search" name="circuit" maxlength="120" placeholder="Ex.: BL100001 ou SPO..."></label>
+        <label>N&uacute;mero do chamado<input type="search" name="ticket_number" maxlength="60" placeholder="Ex.: 20261201..."></label>
+        <label>Status de origem<select name="source_state" data-option="source_state"><option value="all">Todos</option></select></label>
         <label>SLA<select name="sla" data-option="sla"><option value="all">Todos</option></select></label>
         <label>Prioridade<select name="priority" data-option="priority"><option value="all">Todas</option></select></label>
         <label>Servi&ccedil;o<select name="service" data-option="service"><option value="all">Todos</option></select></label>
-        <label>Projeto / cliente<select name="project" data-option="project"><option value="all">Todos</option></select></label>
         <label>Fila<select name="queue" data-option="queue"><option value="all">Todas</option></select></label>
         <label>Proced&ecirc;ncia<select name="responsibility" data-option="responsibility"><option value="all">Todas</option></select></label>
         <label>Respons&aacute;vel<select name="responsible" data-option="responsible"><option value="all">Todos</option></select></label>
@@ -69,7 +90,7 @@
         <label><input type="checkbox" name="include_cancelled"> Incluir cancelados <span title="Inclui registros cancelados nas an&aacute;lises hist&oacute;ricas aplic&aacute;veis.">i</span></label>
         <label><input type="checkbox" name="include_improcedente"> Incluir improcedentes <span title="Inclui chamados classificados como improcedentes.">i</span></label>
       </fieldset>
-      <p class="cockpit-evidence-note">A busca da tabela de tickets filtra apenas a evid&ecirc;ncia exibida; n&atilde;o altera os indicadores ou gr&aacute;ficos.</p>
+      <p class="cockpit-evidence-note">A busca da tabela de tickets filtra apenas a evid&ecirc;ncia exibida; j&aacute; a barra de busca acima e os filtros aplicam o recorte em todos os indicadores, gr&aacute;ficos e calend&aacute;rio.</p>
     </details>
       <div class="cockpit-filter-footer"><div class="cockpit-query-summary"><strong>Filtros ativos</strong><div data-query-summary aria-live="polite"></div></div><div><button type="button" class="cockpit-action" data-clear>Limpar filtros</button><button type="submit" class="cockpit-action cockpit-action-primary">Aplicar an&aacute;lise</button></div></div>
     </form>
@@ -80,12 +101,37 @@
     <header><h2 id="analysis-results-title">Indicadores da an&aacute;lise</h2><div class="cockpit-kpi-actions"><span data-comparison></span><button type="button" class="cockpit-global-collapse" data-details-global aria-expanded="true" aria-controls="cockpit-aging-panel cockpit-secondary-sections"><span data-details-global-label>Recolher detalhes</span><i aria-hidden="true"></i></button></div></header>
     <div class="dashboard-kpis cockpit-kpis" data-kpis aria-live="polite"><article class="cockpit-skeleton cockpit-skeleton-kpi"></article><article class="cockpit-skeleton cockpit-skeleton-kpi"></article><article class="cockpit-skeleton cockpit-skeleton-kpi"></article><article class="cockpit-skeleton cockpit-skeleton-kpi"></article></div>
     <div class="cockpit-secondary-kpis" data-secondary-kpis aria-label="Indicadores operacionais complementares" hidden></div>
+    <div class="cockpit-ledger-strip" data-backlog-ledger aria-label="Demonstrativo de movimenta&ccedil;&atilde;o do backlog" hidden></div>
   </section>
   <section class="cockpit-visual cockpit-temporal dash-card" aria-labelledby="cockpit-visual-title">
     <header class="cockpit-visual-header"><div><span class="panel-kicker">FLUXO OPERACIONAL</span><h2 id="cockpit-visual-title">Evolu&ccedil;&atilde;o operacional</h2><p class="cockpit-visual-subtitle" data-operational-subtitle>Tickets novos e resolvidos no per&iacute;odo; backlog quando dispon&iacute;vel.</p></div><div class="cockpit-chart-controls"><div class="cockpit-origin-mode" data-chart-origin-control role="group" aria-label="Detalhamento por origem" hidden><button type="button" data-chart-origin="consolidated" aria-pressed="true">Consolidado</button><button type="button" data-chart-origin="origin" aria-pressed="false">Por origem</button></div><div class="cockpit-chart-mode" role="group" aria-label="S&eacute;ries exibidas no gr&aacute;fico"><button type="button" data-chart-view="all" aria-pressed="true">Ambos</button><button type="button" data-chart-view="created" aria-pressed="false">Novos</button><button type="button" data-chart-view="closed" aria-pressed="false">Resolvidos</button><button type="button" data-chart-view="backlog" aria-pressed="false">Backlog</button></div></div></header>
     <div class="cockpit-chart-grid cockpit-overview-grid" data-overview-grid aria-live="polite"><article class="cockpit-skeleton cockpit-skeleton-chart"></article></div>
     <section class="cockpit-calendar" data-calendar data-calendar-loading="true" aria-labelledby="cockpit-calendar-title">
-      <header><div><span class="panel-kicker">DETALHE MENSAL</span><h3 id="cockpit-calendar-title" data-calendar-title>Detalhe do m&ecirc;s</h3><p data-calendar-subtitle>Distribui&ccedil;&atilde;o di&aacute;ria dos registros da consulta.</p></div><label>M&ecirc;s<select data-month-select aria-label="M&ecirc;s do detalhe anal&iacute;tico"></select></label></header>
+      <header class="cockpit-calendar-header">
+        <div>
+          <span class="panel-kicker">DETALHE MENSAL</span>
+          <h3 id="cockpit-calendar-title" data-calendar-title>Detalhe do m&ecirc;s</h3>
+          <p data-calendar-subtitle>Distribui&ccedil;&atilde;o di&aacute;ria dos registros da consulta.</p>
+        </div>
+        <div class="cockpit-calendar-controls">
+          <div class="cockpit-calendar-metric-switch" role="group" aria-label="Indicador exibido no calend&aacute;rio">
+            <button type="button" data-calendar-metric="created" aria-pressed="true">Novos</button>
+            <button type="button" data-calendar-metric="resolved" aria-pressed="false">Resolvidos</button>
+            <button type="button" data-calendar-metric="backlog" aria-pressed="false">Backlog</button>
+          </div>
+          <div class="cockpit-calendar-nav" role="group" aria-label="Navega&ccedil;&atilde;o hist&oacute;rica mensal">
+            <button type="button" class="cockpit-cal-nav-btn" data-month-prev aria-label="M&ecirc;s anterior">&lsaquo;</button>
+            <select data-month-part-select aria-label="Selecionar m&ecirc;s">
+              <option value="01">Jan</option><option value="02">Fev</option><option value="03">Mar</option><option value="04">Abr</option>
+              <option value="05">Mai</option><option value="06">Jun</option><option value="07">Jul</option><option value="08">Ago</option>
+              <option value="09">Set</option><option value="10">Out</option><option value="11">Nov</option><option value="12">Dez</option>
+            </select>
+            <select data-year-part-select aria-label="Selecionar ano"></select>
+            <button type="button" class="cockpit-cal-nav-btn" data-month-next aria-label="Pr&oacute;ximo m&ecirc;s">&rsaquo;</button>
+            <select data-month-select aria-label="M&ecirc;s do detalhe anal&iacute;tico" hidden></select>
+          </div>
+        </div>
+      </header>
       <div class="cockpit-month-summary" data-calendar-summary></div>
       <div class="cockpit-calendar-grid" data-calendar-grid aria-live="polite">
         <div class="cockpit-calendar-skeleton" data-calendar-skeleton aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -100,9 +146,9 @@
   <section class="cockpit-distributions dash-card" aria-labelledby="cockpit-distributions-title" data-detail-section="dimensions">
     <header class="cockpit-distributions-header">
       <button type="button" class="cockpit-collapse-toggle cockpit-distributions-toggle" data-collapse-toggle="dimensions" aria-expanded="true" aria-controls="cockpit-dimensions-panel">
-        <span class="cockpit-collapse-heading"><span class="panel-kicker">DISTRIBUI&Ccedil;&Otilde;ES</span><strong id="cockpit-distributions-title">Distribui&ccedil;&otilde;es da an&aacute;lise</strong><small>Explore o resultado por provedor, UF, prioridade e outras dimens&otilde;es.</small></span><i class="cockpit-chevron" aria-hidden="true"></i>
+        <span class="cockpit-collapse-heading"><span class="panel-kicker">DISTRIBUI&Ccedil;&Otilde;ES</span><strong id="cockpit-distributions-title">Distribui&ccedil;&otilde;es da an&aacute;lise</strong><small>Explore o resultado por provedor, projeto, cliente, UF, cidade e outras dimens&otilde;es.</small></span><i class="cockpit-chevron" aria-hidden="true"></i>
       </button>
-      <label class="cockpit-visualize-by">Visualizar por<select aria-label="Visualizar por" data-breakdown><option value="provider">Provedor</option><option value="uf">UF</option><option value="status">Status atual</option><option value="source_state">Status de origem</option><option value="cancellation_stage">Etapa do cancelamento</option><option value="operational_origin">Origem</option><option value="project">Projeto / cliente</option><option value="priority">Prioridade</option><option value="sla">SLA</option><option value="termination_reason">Motivo</option><option value="month">Per&iacute;odo</option></select></label>
+      <label class="cockpit-visualize-by">Visualizar por<select aria-label="Visualizar por" data-breakdown><option value="provider">Operadora / ISP</option><option value="project">Projeto</option><option value="client">Cliente contratante</option><option value="uf">UF</option><option value="city">Cidade</option><option value="status">Status atual</option><option value="source_state">Status de origem</option><option value="cancellation_stage">Etapa do cancelamento</option><option value="operational_origin">Origem</option><option value="priority">Prioridade</option><option value="sla">SLA</option><option value="termination_reason">Motivo</option><option value="month">Per&iacute;odo</option></select></label>
     </header>
     <div class="cockpit-collapse-panel" id="cockpit-dimensions-panel" data-collapse-panel="dimensions" aria-hidden="false"><div class="cockpit-collapse-inner">
        <div class="cockpit-chart-grid cockpit-dimension-grid" data-dimension-grid aria-live="polite"><article class="cockpit-skeleton cockpit-skeleton-chart"></article></div>
@@ -127,7 +173,17 @@
   </section>
   </div>
   <div class="cockpit-results-loading" data-results-loading hidden role="status">Atualizando an&aacute;lise...</div>
-  <dialog class="cockpit-day-dialog" data-day-dialog aria-labelledby="cockpit-day-title"><header><div><span class="panel-kicker">DETALHE DI&Aacute;RIO</span><h2 id="cockpit-day-title" data-day-title></h2><p data-day-count></p></div><button type="button" data-day-close aria-label="Fechar detalhe do dia">Fechar</button></header><footer><button type="button" data-day-view>Ver tickets deste dia</button><button type="button" class="cockpit-action-primary" data-day-apply>Aplicar dia como per&iacute;odo</button></footer></dialog>
+  <dialog class="cockpit-day-dialog cockpit-day-dialog--rich" data-day-dialog aria-labelledby="cockpit-day-title">
+    <header>
+      <div><span class="panel-kicker">DETALHE DI&Aacute;RIO</span><h2 id="cockpit-day-title" data-day-title></h2><p data-day-count></p></div>
+      <button type="button" data-day-close aria-label="Fechar detalhe do dia">Fechar</button>
+    </header>
+    <div class="cockpit-day-body" data-day-body>
+      <div class="cockpit-day-ledger" data-day-ledger></div>
+      <div class="cockpit-day-tickets" data-day-tickets></div>
+    </div>
+    <footer><button type="button" data-day-view>Ver tickets na tabela</button><button type="button" class="cockpit-action-primary" data-day-apply>Aplicar dia como per&iacute;odo</button></footer>
+  </dialog>
   <dialog class="cockpit-ticket-drawer" data-ticket-drawer aria-labelledby="drawer-ticket-title"><header><div><span class="panel-kicker">EVID&Ecirc;NCIA DO RESULTADO</span><h2 id="drawer-ticket-title" data-drawer-title>Ticket</h2><p data-drawer-status></p></div><button type="button" data-drawer-close aria-label="Fechar detalhes do ticket">Fechar</button></header><section><h3>Dados do ticket</h3><dl class="cockpit-drawer-fields" data-drawer-fields></dl></section><section><h3>V&iacute;nculo CMDB</h3><div data-drawer-links></div></section><section><h3>Por que este ticket faz parte desta an&aacute;lise?</h3><ul data-drawer-evidence></ul></section></dialog>
   {% if can_save_views %}
   <section class="cockpit-saved" data-saved-panel hidden aria-labelledby="saved-title"><header><div><span class="panel-kicker">PESSOAL</span><h2 id="saved-title">Minhas consultas</h2></div><button type="button" data-saved-close aria-label="Fechar minhas consultas">Fechar</button></header><div data-saved-list></div></section>

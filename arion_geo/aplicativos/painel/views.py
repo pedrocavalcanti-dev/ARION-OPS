@@ -47,6 +47,7 @@ def index(request):
         "can_view_rankings": request.user.has_perm("configuracoes.view_rankings"),
         "can_view_quality": request.user.has_perm("qualidade.view_quality"),
         "can_view_cancellations": request.user.has_perm("cancelamentos.view_cancellations"),
+        "can_view_claro_pbroker": request.user.has_perm("claro_pbroker.view_pbroker_recs"),
         "can_view_ari": request.user.has_perm("configuracoes.view_ari"),
         "can_view_integrations": request.user.has_perm("configuracoes.view_integrations"),
         "can_manage_users": request.user.has_perm("configuracoes.manage_users"),
@@ -59,6 +60,7 @@ def index(request):
     access["can_view_operation"] = any(access[key] for key in (
         "can_view_dashboard", "can_view_chamados", "can_view_base", "can_view_cockpit",
         "can_view_map", "can_view_rankings", "can_view_quality", "can_view_ari", "can_view_cancellations",
+        "can_view_claro_pbroker",
     ))
     access["can_view_admin_area"] = any(access[key] for key in (
         "can_view_integrations", "can_manage_users", "can_manage_groups", "can_manage_scopes",
@@ -141,6 +143,50 @@ def analytics_query(request):
         if not isinstance(payload, dict):
             return api_error(request, "BAD_REQUEST")
         return JsonResponse(AnalyticsQueryService().query(payload, user=request.user))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return api_error(request, "VALIDATION_ERROR", status=400)
+
+
+@login_required
+@access_required("view_cockpit")
+def analytics_search(request):
+    """Data-Scope-protected smart facet search for Cockpit filters."""
+    if request.method == "POST":
+        media_error = require_media_type(request, "application/json")
+        if media_error:
+            return media_error
+        try:
+            payload = json.loads(request.body or b"{}")
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return api_error(request, "VALIDATION_ERROR", status=400)
+        if not isinstance(payload, dict):
+            return api_error(request, "BAD_REQUEST")
+        query_text = str(payload.get("q") or "").strip()
+        scope = str(payload.get("scope") or "support").strip().lower()
+    else:
+        query_text = str(request.GET.get("q") or "").strip()
+        scope = str(request.GET.get("scope") or "support").strip().lower()
+    if scope not in AnalyticsQueryService.SCOPES:
+        scope = "support"
+    return JsonResponse(
+        AnalyticsQueryService.search_facets(query_text, user=request.user, scope=scope)
+    )
+
+
+@login_required
+@access_required("view_cockpit")
+@require_POST
+@csrf_protect
+def analytics_day_detail(request):
+    """Return full daily backlog ledger, movement breakdown, and pertinent tickets for one day."""
+    media_error = require_media_type(request, "application/json")
+    if media_error:
+        return media_error
+    try:
+        payload = json.loads(request.body or b"{}")
+        if not isinstance(payload, dict):
+            return api_error(request, "BAD_REQUEST")
+        return JsonResponse(AnalyticsQueryService().day_detail(payload, user=request.user))
     except (ValueError, TypeError, json.JSONDecodeError):
         return api_error(request, "VALIDATION_ERROR", status=400)
 
@@ -598,8 +644,10 @@ def analytics_export(request):
         generated_by = request.user.get_username()
         filter_labels = {
             "status": "Status", "source_state": "Status de origem", "provider": "Provedor", "uf": "UF",
+            "city": "Cidade", "client": "Cliente contratante", "circuit": "Circuito / Designação",
+            "ticket_number": "Número do chamado",
             "sla": "SLA", "priority": "Prioridade", "service": "Servi\u00e7o", "termination_reason": "Motivo",
-            "stage": "Etapa", "origin": "Origem", "project": "Projeto / cliente",
+            "stage": "Etapa", "origin": "Origem", "project": "Projeto",
             "responsibility": "Proced\u00eancia", "responsible": "Respons\u00e1vel", "queue": "Fila",
             "age_bucket": "Aging",
         }
@@ -763,7 +811,11 @@ def saved_views(request):
             name, config = str(payload.get("name", "")).strip(), payload.get("configuration")
             if not name or len(name) > 80 or not isinstance(config, dict):
                 raise ValueError("Informe um nome e uma configuração válida.")
-            allowed = {"metric", "group_by", "period", "period_from", "period_to", "start", "end", "compare_to", "filters", "detail_page"}
+            allowed = {
+                "scope", "metric", "group_by", "period", "period_from", "period_to",
+                "start", "end", "compare_to", "selected_month", "calendar_metric",
+                "include_cancelled", "include_improcedente", "filters", "detail_page",
+            }
             if set(config) - allowed:
                 raise ValueError("Configuração inválida.")
             row, created = SavedAnalyticsView.objects.update_or_create(user=request.user, name=name, defaults={"configuration": config})

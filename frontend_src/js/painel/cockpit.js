@@ -3,14 +3,15 @@
   if (!page) return;
 
   const form = page.querySelector("[data-filters]");
-  const FILTER_KEYS = ["provider", "uf", "status", "source_state", "service", "sla", "priority", "termination_reason", "stage", "origin", "project", "responsibility", "responsible", "queue", "age_bucket"];
-  const ADVANCED_KEYS = ["source_state", "uf", "sla", "priority", "service", "stage", "origin", "project", "responsibility", "responsible", "queue", "age_bucket"];
+  const FILTER_KEYS = ["provider", "uf", "city", "client", "project", "circuit", "ticket_number", "status", "source_state", "service", "sla", "priority", "termination_reason", "stage", "origin", "responsibility", "responsible", "queue", "age_bucket"];
+  const ADVANCED_KEYS = ["status", "termination_reason", "uf", "city", "circuit", "ticket_number", "source_state", "sla", "priority", "service", "stage", "origin", "responsibility", "responsible", "queue", "age_bucket"];
+  const TEXT_FILTER_KEYS = new Set(["circuit", "ticket_number"]);
   const DEFAULT_START = page.dataset.defaultStart;
   const DEFAULT_END = page.dataset.defaultEnd;
-  const DEFAULTS = { scope: "support", metric: "tickets", start: DEFAULT_START, end: DEFAULT_END, compare_to: "", selected_month: "", group_by: "provider", chart_view: "all", chart_origin: "consolidated", include_cancelled: true, include_improcedente: true, detail_page: 1, ticket_page: 1, ticket_page_size: 25, ticket_search: "", filters: Object.fromEntries(FILTER_KEYS.map(key => [key, "all"])) };
+  const DEFAULTS = { scope: "support", metric: "tickets", start: DEFAULT_START, end: DEFAULT_END, compare_to: "", selected_month: "", calendar_metric: "", group_by: "provider", chart_view: "all", chart_origin: "consolidated", include_cancelled: true, include_improcedente: true, detail_page: 1, ticket_page: 1, ticket_page_size: 25, ticket_search: "", filters: Object.fromEntries(FILTER_KEYS.map(key => [key, "all"])) };
   const METRICS = { tickets: "Tickets criados no período", open_tickets: "Em atendimento no período", pending_tickets: "Pendentes no período", scheduled_tickets: "Agendados no período", resolved_tickets: "Resolvidos no período", closed_tickets: "Resolvidos no período", resolved_closed_tickets: "Resolvidos no período", canceled_tickets: "Cancelados no período", links_affected: "Links afetados", recurrences: "Links reincidentes", backlog: "Backlog atual" };
-  const DIMENSIONS = { provider: "Provedor", uf: "UF", status: "Status atual", source_state: "Status de origem", sla: "SLA", priority: "Prioridade", termination_reason: "Motivo de encerramento", cancellation_stage: "Etapa do cancelamento", operational_origin: "Origem", project: "Projeto / cliente", month: "Per\u00edodo" };
-  const FILTER_LABELS = { ...DIMENSIONS, service: "Servi\u00e7o", stage: "Etapa", origin: "Origem", responsibility: "Proced\u00eancia", responsible: "Respons\u00e1vel", queue: "Fila", age_bucket: "Aging" };
+  const DIMENSIONS = { provider: "Operadora / ISP", project: "Projeto", client: "Cliente contratante", uf: "UF", city: "Cidade", status: "Status atual", source_state: "Status de origem", sla: "SLA", priority: "Prioridade", termination_reason: "Motivo de encerramento", cancellation_stage: "Etapa do cancelamento", operational_origin: "Origem", month: "Per\u00edodo" };
+  const FILTER_LABELS = { ...DIMENSIONS, service: "Servi\u00e7o", stage: "Etapa", origin: "Origem", circuit: "Circuito", ticket_number: "Chamado", responsibility: "Proced\u00eancia", responsible: "Respons\u00e1vel", queue: "Fila", age_bucket: "Aging" };
   const MONTHS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
   const STATE_CODES = new Set(["AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO"]);
   const STATE_NAMES = { AC: "acre", AL: "alagoas", AP: "amapa", AM: "amazonas", BA: "bahia", CE: "ceara", DF: "distrito federal", ES: "espirito santo", GO: "goias", MA: "maranhao", MT: "mato grosso", MS: "mato grosso do sul", MG: "minas gerais", PA: "para", PB: "paraiba", PR: "parana", PE: "pernambuco", PI: "piaui", RJ: "rio de janeiro", RN: "rio grande do norte", RS: "rio grande do sul", RO: "rondonia", RR: "roraima", SC: "santa catarina", SP: "sao paulo", SE: "sergipe", TO: "tocantins" };
@@ -30,6 +31,10 @@
   let activePreset = null;
   let latestRequest = 0;
   let controller = null;
+  let searchController = null;
+  let dayDetailController = null;
+  let latestDayRequest = 0;
+  let optionsLoadedScope = "";
   let temporaryTicketDay = "";
   let selectedDayForDialog = null;
   const DETAIL_COLLAPSE_DEFAULTS = { aging: false, dimensions: false, distribution: true, tickets: false };
@@ -102,12 +107,13 @@
     }
     if (validMonth(params.get("compare_to"))) state.compare_to = params.get("compare_to");
     if (validMonth(params.get("selected_month"))) state.selected_month = params.get("selected_month");
+    if (["created", "resolved", "backlog"].includes(params.get("calendar_metric"))) state.calendar_metric = params.get("calendar_metric");
     if (["all", "created", "closed", "backlog"].includes(params.get("chart_view"))) state.chart_view = params.get("chart_view");
     if (params.get("chart_origin") === "origin") state.chart_origin = "origin";
     if (params.has("include_cancelled")) state.include_cancelled = params.get("include_cancelled") !== "0";
     if (params.has("include_improcedente")) state.include_improcedente = params.get("include_improcedente") !== "0";
     const requestedGroup = params.get("group_by");
-    const group = requestedGroup === "project" && state.scope !== "support" ? "project" : legacyGroups[requestedGroup] ?? requestedGroup;
+    const group = legacyGroups[requestedGroup] ?? requestedGroup;
     if (DIMENSIONS[group]) state.group_by = group;
     else if (!requestedGroup) state.group_by = { support: "provider", cancellation: "cancellation_stage", general: "operational_origin" }[state.scope];
     FILTER_KEYS.forEach(key => { if (params.has(key)) state.filters[key] = params.get(key) || "all"; });
@@ -123,10 +129,10 @@
     return state;
   }
   function normalizeState(state) {
-    const legacyGroups = { operator: "provider", project: "provider", service: "provider", sla_status: "sla", contract_operator: null, isp: null };
+    const legacyGroups = { operator: "provider", service: "provider", sla_status: "sla", contract_operator: "client", isp: null };
     state.scope = ["support", "cancellation", "general"].includes(state.scope) ? state.scope : "support";
     state.metric = state.metric === "links" || !METRICS[state.metric] ? "tickets" : state.metric;
-    state.group_by = state.group_by === "project" && state.scope !== "support" ? "project" : legacyGroups[state.group_by] ?? state.group_by;
+    state.group_by = legacyGroups[state.group_by] ?? state.group_by;
     if (!DIMENSIONS[state.group_by]) state.group_by = { support: "provider", cancellation: "cancellation_stage", general: "operational_origin" }[state.scope];
     if (!validDate(state.start) && validMonth(state.period_from)) state.start = `${state.period_from}-01`;
     if (!validDate(state.end) && validMonth(state.period_to)) state.end = monthRange(state.period_to)[1];
@@ -134,6 +140,7 @@
     state.end = validDate(state.end) ? state.end : DEFAULT_END;
     if (state.start > state.end) state.start = state.end;
     state.selected_month = validMonth(state.selected_month) ? state.selected_month : "";
+    state.calendar_metric = ["created", "resolved", "backlog"].includes(state.calendar_metric) ? state.calendar_metric : "";
     state.chart_view = ["all", "created", "closed", "backlog"].includes(state.chart_view) ? state.chart_view : "all";
     state.chart_origin = state.chart_origin === "origin" ? "origin" : "consolidated";
     state.include_cancelled = state.include_cancelled !== false;
@@ -149,8 +156,8 @@
     state.ticket_search = String(state.ticket_search || "").slice(0, 120);
     return state;
   }
-  function queryPayload() {
-    return { scope: queryState.scope, metric: queryState.metric, start: queryState.start, end: queryState.end, compare_to: queryState.compare_to || null, selected_month: monthExplicitlySelected ? queryState.selected_month || null : null, group_by: queryState.group_by, detail_page: queryState.detail_page, ticket_page: queryState.ticket_page, ticket_page_size: queryState.ticket_page_size, ticket_search: queryState.ticket_search, include_cancelled: queryState.include_cancelled, include_improcedente: queryState.include_improcedente, filters: { ...queryState.filters } };
+  function queryPayload(includeOptions = true) {
+    return { scope: queryState.scope, metric: queryState.metric, start: queryState.start, end: queryState.end, compare_to: queryState.compare_to || null, selected_month: monthExplicitlySelected ? queryState.selected_month || null : null, calendar_metric: queryState.calendar_metric || null, group_by: queryState.group_by, detail_page: queryState.detail_page, ticket_page: queryState.ticket_page, ticket_page_size: queryState.ticket_page_size, ticket_search: queryState.ticket_search, include_cancelled: queryState.include_cancelled, include_improcedente: queryState.include_improcedente, include_options: includeOptions, filters: { ...queryState.filters } };
   }
   function writeURL() {
     const params = new URLSearchParams();
@@ -164,12 +171,13 @@
     if (!queryState.include_cancelled) params.set("include_cancelled", "0");
     if (!queryState.include_improcedente) params.set("include_improcedente", "0");
     if (monthExplicitlySelected && queryState.selected_month) params.set("selected_month", queryState.selected_month);
+    if (queryState.calendar_metric) params.set("calendar_metric", queryState.calendar_metric);
     if (queryState.group_by !== DEFAULTS.group_by) params.set("group_by", queryState.group_by);
     if (queryState.detail_page > 1) params.set("detail_page", queryState.detail_page);
     if (queryState.ticket_page > 1) params.set("ticket_page", queryState.ticket_page);
     if (queryState.ticket_page_size !== 25) params.set("ticket_page_size", queryState.ticket_page_size);
     if (queryState.ticket_search) params.set("ticket_search", queryState.ticket_search);
-    FILTER_KEYS.forEach(key => { if (queryState.filters[key] !== "all") params.set(key, queryState.filters[key]); });
+    FILTER_KEYS.forEach(key => { if (queryState.filters[key] && queryState.filters[key] !== "all") params.set(key, queryState.filters[key]); });
     history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${location.hash}`);
   }
   function readForm() {
@@ -180,20 +188,29 @@
     queryState.include_cancelled = form.elements.include_cancelled.checked;
     queryState.include_improcedente = form.elements.include_improcedente.checked;
     queryState.group_by = page.querySelector("[data-breakdown]").value;
-    FILTER_KEYS.forEach(key => { queryState.filters[key] = form.elements.namedItem(key).value || "all"; });
+    FILTER_KEYS.forEach(key => {
+      const el = form.elements.namedItem(key);
+      if (!el) return;
+      const val = TEXT_FILTER_KEYS.has(key) ? el.value.trim() : el.value;
+      queryState.filters[key] = val || "all";
+    });
     if (queryState.filters.responsibility === "IMPROCEDENTE" && queryState.metric !== "backlog") queryState.include_improcedente = true;
   }
   function syncForm() {
     for (const key of ["metric", "start", "end", "compare_to"]) form.elements.namedItem(key).value = queryState[key];
-    FILTER_KEYS.forEach(key => { form.elements.namedItem(key).value = queryState.filters[key]; });
+    FILTER_KEYS.forEach(key => {
+      const el = form.elements.namedItem(key);
+      if (!el) return;
+      el.value = TEXT_FILTER_KEYS.has(key) ? (queryState.filters[key] === "all" ? "" : queryState.filters[key]) : queryState.filters[key];
+    });
     form.elements.include_cancelled.checked = queryState.include_cancelled;
     form.elements.include_improcedente.checked = queryState.include_improcedente;
     page.querySelector("[data-breakdown]").value = queryState.group_by;
-    const snapshot = queryState.metric === "backlog";
-    form.elements.start.disabled = snapshot;
-    form.elements.end.disabled = snapshot;
+    form.elements.start.disabled = false;
+    form.elements.end.disabled = false;
     updateMoreFilters();
     updateContextControls();
+    updatePeriodPresetButtons();
   }
   function updateContextControls() {
     page.querySelectorAll("[data-scope]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.scope === queryState.scope)));
@@ -216,9 +233,39 @@
     page.dataset.scope = queryState.scope;
   }
   function updateMoreFilters() {
-    const count = ADVANCED_KEYS.filter(key => queryState.filters[key] !== "all").length + Number(Boolean(queryState.compare_to));
-    page.querySelector("[data-more-label]").textContent = count ? `Mais filtros Â· ${count} ativo${count === 1 ? "" : "s"}` : "Mais filtros";
+    const count = ADVANCED_KEYS.filter(key => queryState.filters[key] && queryState.filters[key] !== "all").length + Number(Boolean(queryState.compare_to));
+    page.querySelector("[data-more-label]").textContent = count ? `Mais filtros · ${count} ativo${count === 1 ? "" : "s"}` : "Mais filtros";
     if (count) page.querySelector("[data-more-filters]").open = true;
+  }
+  function localTodayISO() {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  }
+  function periodPresetRange(preset) {
+    const today = localTodayISO();
+    const [y, m, d] = today.split("-").map(Number);
+    const pad = n => String(n).padStart(2, "0");
+    if (preset === "today") return [today, today];
+    if (preset === "last_7") {
+      const dt = new Date(Date.UTC(y, m - 1, d - 6));
+      return [`${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`, today];
+    }
+    if (preset === "this_month") return [`${y}-${pad(m)}-01`, today];
+    if (preset === "last_month") {
+      const prevY = m === 1 ? y - 1 : y, prevM = m === 1 ? 12 : m - 1;
+      const lastDay = new Date(Date.UTC(prevY, prevM, 0)).getUTCDate();
+      return [`${prevY}-${pad(prevM)}-01`, `${prevY}-${pad(prevM)}-${pad(lastDay)}`];
+    }
+    if (preset === "last_12m") return [DEFAULT_START, DEFAULT_END];
+    return null;
+  }
+  function updatePeriodPresetButtons() {
+    page.querySelectorAll("[data-period-preset]").forEach(btn => {
+      const range = periodPresetRange(btn.dataset.periodPreset);
+      const match = Boolean(range && queryState.start === range[0] && queryState.end === range[1]);
+      btn.setAttribute("aria-pressed", String(match));
+    });
   }
   function escapeHTML(value) { return String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]); }
   async function post(url, payload, signal) {
@@ -227,10 +274,11 @@
     if (!response.ok) throw new Error(body?.error?.message || body?.error || "Falha na solicita\u00e7\u00e3o.");
     return body;
   }
-  function renderOptions(options = {}) {
+  function renderOptions(options) {
+    if (!options) return;
     for (const [key, values] of Object.entries(options)) {
       const select = form.elements.namedItem(key);
-      if (!select) continue;
+      if (!select || select.tagName !== "SELECT") continue;
       const selected = queryState.filters[key], first = select.options[0];
       const normalized = values.map(item => typeof item === "object" ? item : { value: item, label: item });
       const list = [first, ...normalized.map(item => new Option(item.label, item.value))];
@@ -244,6 +292,45 @@
       if (key === "source_state") sourceStateLabels = new Map(normalized.map(item => [String(item.value), String(item.label)]));
     }
     form.elements.compare_to.value = queryState.compare_to;
+  }
+  function renderBacklogLedger(data) {
+    const strip = page.querySelector("[data-backlog-ledger]");
+    if (!strip) return;
+    const ledger = data?.operational?.backlog_ledger;
+    const hist = data?.operational?.backlog_history;
+    if (!ledger || data.scope !== "support") { strip.hidden = true; return; }
+    strip.hidden = false;
+    const fmt = v => (v === null || v === undefined) ? "—" : number.format(v);
+    const otherNet = Number(ledger.exits_other || 0);
+    const partialBadge = ledger.is_partial
+      ? '<span class="cockpit-ledger-badge is-partial">Período em andamento (parcial)</span>'
+      : (ledger.covered ? '<span class="cockpit-ledger-badge">Fechamento reconciliado</span>' : '<span class="cockpit-ledger-badge">Cobertura parcial</span>');
+    const coverageLabel = hist?.earliest_label && hist?.through_label
+      ? `Cobertura OTRS: ${hist.earliest_label} até ${hist.through_label}`
+      : "";
+    strip.innerHTML = `
+      <div class="cockpit-ledger-header">
+        <strong>Equação do backlog pendente (OPEN / PENDING)</strong>
+        <div>${partialBadge} ${coverageLabel ? `<small>${escapeHTML(coverageLabel)}</small>` : ""}</div>
+      </div>
+      <div class="cockpit-ledger-items">
+        <span class="cockpit-ledger-item">Inicial: <strong>${fmt(ledger.backlog_initial)}</strong></span>
+        <span class="cockpit-ledger-sep">+</span>
+        <span class="cockpit-ledger-item is-in">Novos elegíveis: <strong>${fmt(ledger.entries_new)}</strong></span>
+        <span class="cockpit-ledger-sep">+</span>
+        <span class="cockpit-ledger-item is-in">Reaberturas: <strong>${fmt(ledger.entries_reopened)}</strong></span>
+        <span class="cockpit-ledger-sep">+</span>
+        <span class="cockpit-ledger-item is-in">Transf. entrada: <strong>${fmt(ledger.entries_transfer_in)}</strong></span>
+        <span class="cockpit-ledger-sep">−</span>
+        <span class="cockpit-ledger-item is-out">Resolvidos: <strong>${fmt(ledger.exits_resolved)}</strong></span>
+        <span class="cockpit-ledger-sep">−</span>
+        <span class="cockpit-ledger-item is-out">Cancelados: <strong>${fmt(ledger.exits_canceled)}</strong></span>
+        <span class="cockpit-ledger-sep">−</span>
+        <span class="cockpit-ledger-item is-out">Transf. saída: <strong>${fmt(ledger.exits_transfer_out)}</strong></span>
+        ${otherNet ? `<span class="cockpit-ledger-sep">−</span><span class="cockpit-ledger-item is-out" title="Saídas para Agendado (SCHEDULED) ou marcação Improcedente">Outras saídas: <strong>${fmt(otherNet)}</strong></span>` : ""}
+        <span class="cockpit-ledger-sep">=</span>
+        <span class="cockpit-ledger-item is-final">${ledger.is_partial ? "Backlog atual (parcial)" : "Backlog final"}: <strong>${fmt(ledger.backlog_final)}</strong></span>
+      </div>`;
   }
   function renderKpis(items) {
     const help = {
@@ -588,18 +675,52 @@
     section.hidden = false;
     page.dataset.calendarUnit = temporal.unit || "tickets";
     queryState.selected_month = temporal.selected_month;
+    const calMetric = temporal.calendar_metric || "created";
+    page.querySelectorAll("[data-calendar-metric]").forEach(btn => {
+      const enabled = !(btn.dataset.calendarMetric === "backlog" && queryState.scope !== "support");
+      btn.hidden = !enabled;
+      btn.setAttribute("aria-pressed", String(btn.dataset.calendarMetric === calMetric));
+    });
     const selected = (temporal.available_months || []).find(item => item.key === temporal.selected_month);
     const summary = temporal.month_summary || {}, monthTitle = temporal.selected_month_label || selected?.label || monthLabel(temporal.selected_month);
+    const metricSubtitles = {
+      created: "Novos chamados criados em cada dia do mês.",
+      resolved: "Chamados com data efetiva de resolução em cada dia.",
+      backlog: "Saldo pendente (OPEN/PENDING) ao final de cada dia coberto.",
+    };
     page.querySelector("[data-calendar-title]").textContent = `Detalhe de ${monthTitle}`;
-    page.querySelector("[data-calendar-subtitle]").textContent = queryState.scope === "cancellation" ? "Tickets do processo de cancelamento criados em cada dia." : queryState.scope === "general" ? "Entradas do suporte e do processo de cancelamento por dia." : `Distribui\u00e7\u00e3o di\u00e1ria de ${temporal.unit || "tickets"} da consulta.`;
-    select.replaceChildren(...(temporal.available_months || []).map(item => new Option(item.label, item.key)));
-    select.value = temporal.selected_month;
+    page.querySelector("[data-calendar-subtitle]").textContent = metricSubtitles[calMetric] || `Distribui\u00e7\u00e3o di\u00e1ria de ${temporal.unit || "tickets"} da consulta.`;
+    if (select) {
+      select.replaceChildren(...(temporal.available_months || []).map(item => new Option(item.label, item.key)));
+      select.value = temporal.selected_month;
+    }
+    const monthPart = page.querySelector("[data-month-part-select]");
+    const yearPart = page.querySelector("[data-year-part-select]");
+    const prevBtn = page.querySelector("[data-month-prev]");
+    const nextBtn = page.querySelector("[data-month-next]");
+    const [selYear, selMonth] = temporal.selected_month.split("-");
+    if (monthPart) monthPart.value = selMonth;
+    if (yearPart) {
+      const years = (temporal.available_years || [Number(selYear)]).slice().sort((a, b) => b - a);
+      yearPart.replaceChildren(...years.map(y => new Option(String(y), String(y))));
+      yearPart.value = selYear;
+    }
+    if (prevBtn) { prevBtn.disabled = !temporal.prev_month; prevBtn.dataset.targetMonth = temporal.prev_month || ""; }
+    if (nextBtn) { nextBtn.disabled = !temporal.next_month; nextBtn.dataset.targetMonth = temporal.next_month || ""; }
+
     const peak = summary.peak_day ? `${dateLabel(summary.peak_day)} · ${number.format(summary.peak_value)} ${temporal.unit || "tickets"}` : "Sem ocorrências";
-    const indicators = [
-      [`${number.format(summary.total || 0)} ${temporal.unit || "tickets"}`, "no mês selecionado"],
-      [number.format(summary.average_per_day || 0), `média por dia · ${number.format(summary.days_in_query_period || 0)} dias no período`],
-      [peak, `${number.format(summary.days_with_occurrence || 0)} dias com ocorrência`],
-    ];
+    const denomLabel = summary.average_denominator_label || `${number.format(summary.days_in_query_period || 0)} dias decorridos`;
+    const indicators = calMetric === "backlog"
+      ? [
+          [summary.backlog_initial == null ? "—" : number.format(summary.backlog_initial), "backlog inicial do mês"],
+          [summary.total == null ? "—" : number.format(summary.total), "backlog final / atual do mês"],
+          [summary.average_per_day == null ? "—" : number.format(summary.average_per_day), `média diária · ${denomLabel}`],
+        ]
+      : [
+          [`${number.format(summary.total || 0)} ${temporal.unit || "tickets"}`, "no mês selecionado"],
+          [number.format(summary.average_per_day || 0), `média por dia · ${denomLabel}`],
+          [peak, `${number.format(summary.days_with_occurrence || 0)} dias com ocorrência`],
+        ];
     page.querySelector("[data-calendar-summary]").innerHTML = indicators.map(([value, label]) => `<div><strong>${escapeHTML(value)}</strong><small>${escapeHTML(label)}</small></div>`).join("");
     const weekdays = temporal.weekdays || ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
     const skeleton = `<div class="cockpit-calendar-skeleton" data-calendar-skeleton aria-hidden="true">${"<span></span>".repeat(42)}</div>`;
@@ -609,13 +730,23 @@
   function cellsForWeek(week, _weekIndex, temporal, monthTitle) {
     return week.map(day => {
       if (!day.inside_month) return '<span class="cockpit-calendar-day is-outside" aria-hidden="true"></span>';
+      const status = day.day_status || "normal";
+      if (status === "future") {
+        const label = day.accessible_label || `${day.day} de ${monthTitle}, dia futuro`;
+        return `<span class="cockpit-calendar-day is-future" title="Dia futuro — ainda sem ocorrências" aria-label="${escapeHTML(label)}"><span class="cockpit-calendar-date">${day.day}</span><strong>—</strong><small>futuro</small></span>`;
+      }
+      if (status === "no_coverage" || day.value === null || day.value === undefined) {
+        const label = day.accessible_label || `${day.day} de ${monthTitle}, sem cobertura histórica`;
+        return `<span class="cockpit-calendar-day is-no-coverage" title="Sem cobertura histórica para esta data" aria-label="${escapeHTML(label)}"><span class="cockpit-calendar-date">${day.day}</span><strong>—</strong><small>sem cobertura</small></span>`;
+      }
       const count = Number(day.value || 0), strength = `${4 + Number(day.intensity || 0) * 19}%`;
+      const isToday = status === "today" || day.is_partial;
       const label = day.accessible_label || `${day.day} de ${monthTitle}, ${number.format(count)} ${temporal.unit || "tickets"}`;
-      const title = `${label} · ${number.format(day.share_of_month || 0)}% do mês`;
-      const content = `<span class="cockpit-calendar-date">${day.day}</span><strong>${number.format(count)}</strong><small>${escapeHTML(temporal.unit || "tickets")}</small>`;
-      return day.inside_query_period
-        ? `<button type="button" class="cockpit-calendar-day${count ? " has-data" : " is-empty"}" data-calendar-day="${escapeHTML(day.date)}" data-day-value="${count}" style="--day-strength:${strength}" title="${escapeHTML(title)}" aria-label="${escapeHTML(label)}">${content}</button>`
-        : `<span class="cockpit-calendar-day is-disabled" title="Fora do período analisado" aria-label="${escapeHTML(label)}">${content}</span>`;
+      const title = isToday ? `${label} · Dia em andamento (parcial)` : `${label}${day.share_of_month ? ` · ${number.format(day.share_of_month)}% do mês` : ""}`;
+      const pill = isToday ? '<span class="cockpit-calendar-pill">Parcial</span>' : "";
+      const content = `<div class="cockpit-calendar-day-top"><span class="cockpit-calendar-date">${day.day}</span>${pill}</div><strong>${number.format(count)}</strong><small>${escapeHTML(temporal.unit || "tickets")}</small>`;
+      const classes = `cockpit-calendar-day${count ? " has-data" : " is-empty"}${isToday ? " is-today" : ""}`;
+      return `<button type="button" class="${classes}" data-calendar-day="${escapeHTML(day.date)}" data-day-value="${count}" style="--day-strength:${strength}" title="${escapeHTML(title)}" aria-label="${escapeHTML(label)}">${content}</button>`;
     }).join("");
   }
   function renderPagination(data) {
@@ -671,15 +802,19 @@
     dialog.showModal();
   }
   function renderActive() {
-    const chips = FILTER_KEYS.filter(key => queryState.filters[key] !== "all").map(key => `${FILTER_LABELS[key]}: ${form.elements.namedItem(key).selectedOptions[0]?.textContent || queryState.filters[key]}`);
-    if (queryState.compare_to) chips.push(`Comparado a ${monthLabel(queryState.compare_to)}`);
-    const preset = activePreset ? ` \u00b7 ${activePreset.label}${activePreset.modified ? " \u00b7 modificada" : ""}` : "";
+    const activeItems = FILTER_KEYS.filter(key => queryState.filters[key] && queryState.filters[key] !== "all").map(key => {
+      const el = form.elements.namedItem(key);
+      const display = el?.tagName === "SELECT" ? (el.selectedOptions[0]?.textContent || queryState.filters[key]) : queryState.filters[key];
+      return { key, text: `${FILTER_LABELS[key] || key}: ${display}` };
+    });
+    if (queryState.compare_to) activeItems.push({ key: "compare_to", text: `Comparado a ${monthLabel(queryState.compare_to)}` });
+    const preset = activePreset ? ` · ${activePreset.label}${activePreset.modified ? " · modificada" : ""}` : "";
     const activeFilters = page.querySelector("[data-active-filters]");
-    if (activeFilters) activeFilters.textContent = chips.join(" \u00b7 ") + preset;
+    if (activeFilters) activeFilters.textContent = activeItems.map(i => i.text).join(" · ") + preset;
     const summary = page.querySelector("[data-query-summary]");
-    const summaryContent = chips.map(chip => `<span class="cockpit-summary-chip">${escapeHTML(chip)}</span>`).join("") + (preset ? `<span class="cockpit-summary-chip">${escapeHTML(preset.trim().replace(/^\u00b7\s*/, ""))}</span>` : "");
+    const summaryContent = activeItems.map(item => `<button type="button" class="cockpit-summary-chip-btn" data-remove-filter="${escapeHTML(item.key)}" title="Remover filtro ${escapeHTML(item.text)}"><span>${escapeHTML(item.text)}</span><i aria-hidden="true">&times;</i></button>`).join("") + (preset ? `<span class="cockpit-summary-chip">${escapeHTML(preset.trim().replace(/^·\s*/, ""))}</span>` : "");
     summary.innerHTML = summaryContent || '<span class="cockpit-summary-empty">Nenhum filtro adicional</span>';
-    summary.title = chips.join(" \u00b7 ") + preset;
+    summary.title = activeItems.map(i => i.text).join(" · ") + preset;
     page.querySelectorAll("[data-quick]").forEach(button => {
       const active = activePreset?.key === button.dataset.quick;
       button.classList.toggle("is-active", Boolean(active));
@@ -702,13 +837,14 @@
     const calendar = page.querySelector("[data-calendar]");
     if (calendar && !calendar.hidden) calendar.dataset.calendarLoading = "true";
   }
-  async function refresh() {
+  async function refresh({ reloadOptions = false } = {}) {
     const requestId = ++latestRequest;
     controller?.abort(); controller = new AbortController();
     page.querySelector("[data-error]").hidden = true;
     setLoading(true); prepareLoading(); writeURL(); renderActive();
+    const needOptions = reloadOptions || optionsLoadedScope !== `${queryState.scope}:${queryState.metric}`;
     try {
-      const payload = queryPayload();
+      const payload = queryPayload(needOptions);
       if (temporaryTicketDay) payload.ticket_day = temporaryTicketDay;
       const result = await post(page.dataset.queryUrl, payload, controller.signal);
       if (requestId !== latestRequest) return;
@@ -720,11 +856,15 @@
       if (normalizedReason && queryState.filters.termination_reason !== "all") {
         queryState.filters.termination_reason = normalizedReason;
       }
-      renderOptions(result.options);
+      if (result.options) {
+        renderOptions(result.options);
+        optionsLoadedScope = `${queryState.scope}:${queryState.metric}`;
+      }
       latestAnalytics = result;
       renderSourceSync(result.source_sync);
       renderOperationalKpis(result.operational?.primary_kpis || result.kpis || []);
       renderSecondaryKpis(result.operational?.secondary_kpis || []);
+      renderBacklogLedger(result);
       renderSeries(result); renderBreakdown(result); renderTickets(result);
       writeURL();
       queryState.detail_page = result.detail_page || 1;
@@ -850,15 +990,214 @@
   }
   function clearFilters() { controller?.abort(); temporaryTicketDay = ""; monthExplicitlySelected = false; queryState = cloneDefaults(); activePreset = null; page.querySelector("[data-more-filters]").open = false; syncForm(); refresh(); }
 
+  function initSmartSearch() {
+    const input = page.querySelector("[data-smart-search]");
+    const resultsBox = page.querySelector("[data-smart-search-results]");
+    if (!input || !resultsBox || !page.dataset.searchUrl) return;
+    let timer = null;
+    let activeIdx = -1;
+    let currentItems = [];
+
+    function closeResults() {
+      resultsBox.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      activeIdx = -1;
+    }
+    function applySuggestion(item) {
+      if (!item) return;
+      temporaryTicketDay = "";
+      queryState.filters[item.filter_key] = item.value;
+      queryState.detail_page = 1;
+      queryState.ticket_page = 1;
+      input.value = "";
+      closeResults();
+      syncForm();
+      updatePresetStatus();
+      refresh();
+    }
+    function renderResults(suggestions) {
+      currentItems = suggestions || [];
+      activeIdx = -1;
+      if (!currentItems.length) {
+        resultsBox.innerHTML = '<div class="cockpit-search-empty">Nenhum projeto, cliente, ISP, cidade, circuito ou chamado encontrado no seu escopo.</div>';
+        resultsBox.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        return;
+      }
+      const grouped = new Map();
+      currentItems.forEach((item, idx) => {
+        if (!grouped.has(item.group_label)) grouped.set(item.group_label, []);
+        grouped.get(item.group_label).push({ ...item, idx });
+      });
+      let html = "";
+      for (const [groupLabel, items] of grouped.entries()) {
+        html += `<div class="cockpit-search-group-label">${escapeHTML(groupLabel)}</div>`;
+        html += items.map(item => `<button type="button" class="cockpit-search-item" role="option" aria-selected="false" data-search-idx="${item.idx}"><span>${escapeHTML(item.label)}</span><small>${escapeHTML(item.subtitle || "")}</small></button>`).join("");
+      }
+      resultsBox.innerHTML = html;
+      resultsBox.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    }
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 2) { closeResults(); return; }
+      timer = setTimeout(async () => {
+        searchController?.abort();
+        searchController = new AbortController();
+        try {
+          const data = await post(page.dataset.searchUrl, { q, scope: queryState.scope }, searchController.signal);
+          renderResults(data.suggestions || []);
+        } catch (err) {
+          if (err.name !== "AbortError") closeResults();
+        }
+      }, 200);
+    });
+    input.addEventListener("keydown", event => {
+      if (resultsBox.hidden) return;
+      const buttons = [...resultsBox.querySelectorAll("[data-search-idx]")];
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        activeIdx = Math.min(buttons.length - 1, activeIdx + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        activeIdx = Math.max(0, activeIdx - 1);
+      } else if (event.key === "Enter" && activeIdx >= 0 && currentItems[activeIdx]) {
+        event.preventDefault();
+        applySuggestion(currentItems[activeIdx]);
+        return;
+      } else if (event.key === "Escape") {
+        closeResults();
+        return;
+      } else {
+        return;
+      }
+      buttons.forEach((btn, i) => btn.setAttribute("aria-selected", String(i === activeIdx)));
+      buttons[activeIdx]?.scrollIntoView({ block: "nearest" });
+    });
+    resultsBox.addEventListener("click", event => {
+      const btn = event.target.closest("[data-search-idx]");
+      if (btn) applySuggestion(currentItems[Number(btn.dataset.searchIdx)]);
+    });
+    document.addEventListener("click", event => {
+      if (!event.target.closest(".cockpit-smart-search-wrap")) closeResults();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
+        event.preventDefault();
+        input.focus();
+      }
+    });
+  }
+  async function openDayDetail(dayIso, fallbackValue) {
+    selectedDayForDialog = { date: dayIso, value: Number(fallbackValue || 0) };
+    page.querySelector("[data-day-title]").textContent = dateLabel(dayIso);
+    const unit = page.dataset.calendarUnit || "tickets";
+    page.querySelector("[data-day-count]").textContent = "Carregando detalhamento operacional do dia...";
+    const ledgerBox = page.querySelector("[data-day-ledger]");
+    const ticketsBox = page.querySelector("[data-day-tickets]");
+    if (ledgerBox) ledgerBox.innerHTML = '<div class="cockpit-skeleton cockpit-skeleton-row"></div>';
+    if (ticketsBox) ticketsBox.innerHTML = "";
+    dayDialog.showModal();
+    if (!page.dataset.dayDetailUrl) return;
+    const reqId = ++latestDayRequest;
+    dayDetailController?.abort();
+    dayDetailController = new AbortController();
+    try {
+      const detail = await post(page.dataset.dayDetailUrl, {
+        date: dayIso,
+        scope: queryState.scope,
+        filters: { ...queryState.filters },
+        include_cancelled: queryState.include_cancelled,
+        include_improcedente: queryState.include_improcedente,
+        ticket_page: 1,
+        ticket_page_size: 25,
+      }, dayDetailController.signal);
+      if (reqId !== latestDayRequest) return;
+      const partialNote = detail.is_partial ? " · Parcial (dia em andamento)" : "";
+      page.querySelector("[data-day-count]").textContent = `${number.format(detail.volume?.created ?? fallbackValue)} novos · ${number.format(detail.volume?.resolved ?? 0)} resolvidos${partialNote}`;
+      const l = detail.ledger;
+      const fmt = v => (v === null || v === undefined) ? "—" : number.format(v);
+      if (ledgerBox) {
+        if (l) {
+          ledgerBox.innerHTML = `
+            <div class="cockpit-day-ledger-grid">
+              <div class="cockpit-day-ledger-card"><span>Backlog inicial</span><strong>${fmt(l.backlog_initial)}</strong><small>${escapeHTML(l.start_label || "00:00")}</small></div>
+              <div class="cockpit-day-ledger-card"><span>Novos elegíveis</span><strong>+${fmt(l.entries_new)}</strong><small>Total criados: ${fmt(detail.volume?.created)}</small></div>
+              <div class="cockpit-day-ledger-card"><span>Resolvidos</span><strong>−${fmt(l.exits_resolved)}</strong><small>saídas resolvidas</small></div>
+              <div class="cockpit-day-ledger-card"><span>${l.is_partial ? "Backlog parcial" : "Backlog final"}</span><strong>${fmt(l.backlog_final)}</strong><small>${escapeHTML(l.end_label || "23:59")}</small></div>
+            </div>
+            <div class="cockpit-day-submoves">
+              <span>Reaberturas: <strong>+${fmt(l.entries_reopened)}</strong></span>
+              <span>Transf. entrada: <strong>+${fmt(l.entries_transfer_in)}</strong></span>
+              <span>Cancelados: <strong>−${fmt(l.exits_canceled)}</strong></span>
+              <span>Transf. saída: <strong>−${fmt(l.exits_transfer_out)}</strong></span>
+              <span>Outras saídas: <strong>−${fmt(l.exits_other)}</strong></span>
+            </div>`;
+        } else {
+          ledgerBox.innerHTML = `<p class="cockpit-empty">Backlog histórico detalhado indisponível para este dia (${escapeHTML(detail.status || "sem cobertura")}).</p>`;
+        }
+      }
+      if (ticketsBox) {
+        const rows = detail.tickets || [];
+        ticketsBox.innerHTML = `<h3>Chamados pertinentes (${number.format(detail.ticket_total || 0)})</h3>` + (rows.length
+          ? `<div class="cockpit-day-ticket-list">${rows.slice(0, 15).map(row => `<div class="cockpit-day-ticket-row"><div><strong>#${escapeHTML(row.ticket)}</strong> · ${escapeHTML(row.title || "")}<br><small>${escapeHTML(row.provider || "—")} · ${escapeHTML(row.uf || "—")} · ${escapeHTML(row.customer_project || "—")}</small>${row.day_roles?.length ? `<div class="cockpit-day-role-tags">${row.day_roles.map(r => `<span class="cockpit-day-role-tag">${escapeHTML(r)}</span>`).join("")}</div>` : ""}</div><small>${escapeHTML(row.status)}</small></div>`).join("")}</div>`
+          : '<p class="cockpit-empty">Nenhum chamado encontrado neste dia para os filtros ativos.</p>');
+      }
+    } catch (err) {
+      if (err.name !== "AbortError" && reqId === latestDayRequest) {
+        page.querySelector("[data-day-count]").textContent = `${number.format(fallbackValue || 0)} ${unit} na consulta atual.`;
+        if (ledgerBox) ledgerBox.innerHTML = '<p class="cockpit-empty">Não foi possível carregar o detalhamento diário.</p>';
+      }
+    }
+  }
+  function setCalendarMonth(ym) {
+    if (!validMonth(ym)) return;
+    queryState.selected_month = ym;
+    monthExplicitlySelected = true;
+    refresh();
+  }
+
   form.addEventListener("change", () => { readForm(); queryState.detail_page = 1; queryState.ticket_page = 1; syncForm(); updatePresetStatus(); renderActive(); });
   form.addEventListener("submit", event => { event.preventDefault(); temporaryTicketDay = ""; readForm(); queryState.detail_page = 1; queryState.ticket_page = 1; syncForm(); updatePresetStatus(); refresh(); });
   page.querySelector("[data-clear]").addEventListener("click", clearFilters);
-  page.querySelector("[data-retry]").addEventListener("click", refresh);
+  page.querySelector("[data-retry]").addEventListener("click", () => refresh({ reloadOptions: true }));
   page.querySelectorAll("[data-scope]").forEach(button => button.addEventListener("click", () => setScope(button.dataset.scope)));
   page.querySelectorAll("[data-chart-view]").forEach(button => button.addEventListener("click", () => setChartView(button.dataset.chartView)));
   page.querySelectorAll("[data-chart-origin]").forEach(button => button.addEventListener("click", () => setChartOrigin(button.dataset.chartOrigin)));
+  page.querySelectorAll("[data-period-preset]").forEach(button => button.addEventListener("click", () => {
+    const range = periodPresetRange(button.dataset.periodPreset);
+    if (!range) return;
+    temporaryTicketDay = "";
+    queryState.start = range[0];
+    queryState.end = range[1];
+    queryState.selected_month = range[1].slice(0, 7);
+    monthExplicitlySelected = false;
+    queryState.detail_page = 1;
+    queryState.ticket_page = 1;
+    syncForm();
+    updatePresetStatus();
+    refresh();
+  }));
+  page.querySelectorAll("[data-calendar-metric]").forEach(button => button.addEventListener("click", () => {
+    queryState.calendar_metric = button.dataset.calendarMetric;
+    monthExplicitlySelected = true;
+    refresh();
+  }));
+  page.querySelector("[data-month-prev]")?.addEventListener("click", event => setCalendarMonth(event.currentTarget.dataset.targetMonth));
+  page.querySelector("[data-month-next]")?.addEventListener("click", event => setCalendarMonth(event.currentTarget.dataset.targetMonth));
+  page.querySelector("[data-month-part-select]")?.addEventListener("change", () => {
+    const y = page.querySelector("[data-year-part-select]")?.value;
+    const m = page.querySelector("[data-month-part-select]")?.value;
+    if (y && m) setCalendarMonth(`${y}-${m}`);
+  });
+  page.querySelector("[data-year-part-select]")?.addEventListener("change", () => {
+    const y = page.querySelector("[data-year-part-select]")?.value;
+    const m = page.querySelector("[data-month-part-select]")?.value;
+    if (y && m) setCalendarMonth(`${y}-${m}`);
+  });
   page.querySelector("[data-breakdown]").addEventListener("change", event => { temporaryTicketDay = ""; queryState.group_by = event.target.value; queryState.detail_page = 1; queryState.ticket_page = 1; updatePresetStatus(); refresh(); });
-  page.querySelector("[data-month-select]").addEventListener("change", event => { queryState.selected_month = event.target.value; monthExplicitlySelected = true; refresh(); });
+  page.querySelector("[data-month-select]")?.addEventListener("change", event => setCalendarMonth(event.target.value));
   page.querySelectorAll("[data-quick]").forEach(button => button.addEventListener("click", () => { temporaryTicketDay = ""; presetState(button.dataset.quick); }));
   const dayDialog = page.querySelector("[data-day-dialog]");
   page.querySelector("[data-day-close]").addEventListener("click", () => dayDialog.close());
@@ -880,6 +1219,14 @@
     temporaryTicketDay = ""; queryState.ticket_page = 1; queryState.ticket_search = ""; refresh();
   });
   page.addEventListener("click", event => {
+    const removeChip = event.target.closest("[data-remove-filter]");
+    if (removeChip) {
+      const fk = removeChip.dataset.removeFilter;
+      if (fk === "compare_to") queryState.compare_to = "";
+      else if (FILTER_KEYS.includes(fk)) queryState.filters[fk] = "all";
+      queryState.detail_page = 1; queryState.ticket_page = 1;
+      syncForm(); updatePresetStatus(); refresh(); return;
+    }
     const stageKpi = event.target.closest("[data-kpi-stage]");
     if (stageKpi) {
       temporaryTicketDay = ""; queryState.metric = "backlog";
@@ -888,13 +1235,10 @@
       syncForm(); refresh(); return;
     }
     const monthPoint = event.target.closest("[data-chart-month]"), calendarDay = event.target.closest("[data-calendar-day]");
-    if (monthPoint) { queryState.selected_month = monthPoint.dataset.chartMonth; monthExplicitlySelected = true; refresh(); return; }
+    if (monthPoint) { setCalendarMonth(monthPoint.dataset.chartMonth); return; }
     if (calendarDay) {
-      selectedDayForDialog = { date: calendarDay.dataset.calendarDay, value: Number(calendarDay.dataset.dayValue || 0) };
-      page.querySelector("[data-day-title]").textContent = dateLabel(selectedDayForDialog.date);
-      const unit = page.dataset.calendarUnit || "tickets";
-      page.querySelector("[data-day-count]").textContent = `${number.format(selectedDayForDialog.value)} ${unit} na consulta atual.`;
-      dayDialog.showModal(); return;
+      openDayDetail(calendarDay.dataset.calendarDay, calendarDay.dataset.dayValue);
+      return;
     }
     const pageButton = event.target.closest("[data-detail-page]"), drill = event.target.closest("[data-drill]");
     if (pageButton) { queryState.detail_page = Number(pageButton.dataset.detailPage) || 1; refresh(); return; }
@@ -944,5 +1288,5 @@
   });
   window.addEventListener("popstate", () => { queryState = readURLState(); monthExplicitlySelected = Boolean(queryState.selected_month); activePreset = null; syncForm(); refresh(); });
 
-  syncForm(); initDetailCollapses(); initSavedViews(); refresh();
+  syncForm(); initDetailCollapses(); initSavedViews(); initSmartSearch(); refresh({ reloadOptions: true });
 })();

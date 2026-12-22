@@ -33,7 +33,13 @@ from aplicativos.integracoes.services.cancellation import (
 )
 from aplicativos.integracoes.services.closing_reason import ClosingReasonCanonicalizer
 from aplicativos.integracoes.services.incidents import IncidentRules
-from aplicativos.integracoes.services.project_names import canonical_project_name, display_project_name
+from aplicativos.integracoes.services.project_names import (
+    canonical_project_name,
+    display_project_name,
+    matching_raw_projects,
+    project_alias_groups,
+    project_comparison_key,
+)
 from .provider_logos import provider_logo
 
 STATE_NAMES = {
@@ -286,8 +292,8 @@ class AnalyticsQueryService:
         "closed_tickets": RESOLVED_STATUS,
         "canceled_tickets": "CANCELED",
     }
-    LEGACY_FILTERS = {"operator": "provider", "sla_status": "sla", "contract_operator": None}
-    LEGACY_DIMENSIONS = {"operator": "provider", "project": "provider", "service": "provider", "sla_status": "sla", "contract_operator": None, "isp": None}
+    LEGACY_FILTERS = {"operator": "provider", "sla_status": "sla", "contract_operator": "client"}
+    LEGACY_DIMENSIONS = {"operator": "provider", "service": "provider", "sla_status": "sla", "contract_operator": "client", "isp": None}
 
     FILTER_ALIASES = {"closing_reason": "termination_reason", "closing_code_raw": "termination_reason"}
     SNAPSHOT_METRICS = {"backlog"}
@@ -298,10 +304,28 @@ class AnalyticsQueryService:
     CANCELLATION_QUEUE_NAMES = TicketQueryService.CANCELLATION_QUEUE_NAMES
     STAGE_LABELS = CANCELLATION_STAGE_LABELS
     ORIGIN_LABELS = {"SUPPORT": "Suporte", "CANCELLATION": "Cancelamentos"}
-    FILTERS = FILTERS | {"stage", "origin", "project", "age_bucket", "responsibility", "responsible", "queue"}
-    DIMENSIONS = DIMENSIONS | {"cancellation_stage": "Etapa do cancelamento", "operational_origin": "Origem", "project": "Projeto / cliente"}
-    LINK_FILTERS = LINK_FILTERS | {"project": "config_items__cmdb_link__business_project"}
-    LINK_GROUPS = LINK_GROUPS | {"project": "config_items__cmdb_link__business_project"}
+    CLIENT_CANONICAL = {"claro": "Claro", "telmex": "Claro", "vivo": "Vivo", "algar": "Algar", "arion": "ARION", "other": "other", "outras": "other"}
+    FILTERS = FILTERS | {
+        "stage", "origin", "project", "client", "city", "circuit", "ticket_number",
+        "age_bucket", "responsibility", "responsible", "queue",
+    }
+    DIMENSIONS = DIMENSIONS | {
+        "cancellation_stage": "Etapa do cancelamento",
+        "operational_origin": "Origem",
+        "project": "Projeto",
+        "client": "Cliente contratante",
+        "city": "Cidade",
+    }
+    LINK_FILTERS = LINK_FILTERS | {
+        "project": "config_items__cmdb_link__business_project",
+        "client": "config_items__cmdb_link__contracting_client",
+        "city": "config_items__cmdb_link__city",
+    }
+    LINK_GROUPS = LINK_GROUPS | {
+        "project": "config_items__cmdb_link__business_project",
+        "client": "config_items__cmdb_link__contracting_client",
+        "city": "config_items__cmdb_link__city",
+    }
 
     @classmethod
     def canonical_created_tickets(cls, tickets, *, include_cancelled=True, include_improcedente=True):
@@ -357,9 +381,14 @@ class AnalyticsQueryService:
             metric_universe = metric_universe.annotate(**{
                 OPERATIONAL_RESOLUTION_FIELD: operational_resolution_expression(),
             })
-        options = self._options(metric_universe, allowed_links)
+        options = (
+            self._options(metric_universe, allowed_links)
+            if query["include_options"]
+            else None
+        )
         filtered = self._apply_filters(metric_universe, allowed_links, filters)
         history_meta = self._backlog_history_meta(stock_rows)
+        history_bounds = self._history_bounds(scoped_tickets)
         from .operational_history import backlog_snapshot_observations
 
         _operational_grain, operational_buckets = _operational_buckets(start, end)
@@ -380,10 +409,15 @@ class AnalyticsQueryService:
 
             reconstruction = reconstructed_backlog(
                 user=user, links=allowed_links, filters=filters, buckets=operational_buckets,
-                period_end=end_exclusive, apply_filters=self._apply_filters,
+                period_start=start_at, period_end=end_exclusive, apply_filters=self._apply_filters,
             )
             points = reconstruction.pop("points")
+            period_ledger = reconstruction.pop("period_ledger", None)
             operational["backlog_history"] = reconstruction
+            operational["backlog_ledger"] = (
+                {**period_ledger, "backlog_current": operational["current"]["total"]}
+                if period_ledger is not None else None
+            )
             reconstructed_points = []
             for point in operational["series"]:
                 evidence = points.get(point["key"], {})
@@ -393,46 +427,90 @@ class AnalyticsQueryService:
                 point["backlog_unknown_tickets"] = evidence.get("unknown_tickets")
                 point["backlog_peak"] = evidence.get("peak_value")
                 point["backlog_peak_at"] = evidence.get("peak_at")
+                point["backlog_start"] = evidence.get("backlog_initial")
+                point["backlog_final"] = evidence.get("backlog_final")
+                point["backlog_delta"] = evidence.get("backlog_delta")
+                point["entries_new"] = evidence.get("entries_new")
+                point["entries_reopened"] = evidence.get("entries_reopened")
+                point["entries_transfer_in"] = evidence.get("entries_transfer_in")
+                point["exits_resolved"] = evidence.get("exits_resolved")
+                point["exits_canceled"] = evidence.get("exits_canceled")
+                point["exits_transfer_out"] = evidence.get("exits_transfer_out")
+                point["exits_other"] = evidence.get("exits_other")
+                point["is_partial"] = evidence.get("is_partial")
+                point["covered"] = evidence.get("covered")
                 if evidence.get("value") is not None and evidence.get("at"):
                     reconstructed_points.append(evidence)
-            if reconstructed_points:
-                def _fmt_iso(iso_val):
-                    return timezone.localtime(datetime.fromisoformat(iso_val)).strftime("%d/%m/%Y %H:%M")
-
-                # Align primary backlog KPI cards with the same reconstructed series shown in the chart,
-                # instead of mixing an older FULL snapshot card with a reconstructed line.
+            if period_ledger is not None and (period_ledger["start_covered"] or period_ledger["end_covered"] or reconstructed_points):
                 non_backlog_primary = [
                     item for item in operational["primary_kpis"]
                     if not (item.get("label") or "").startswith("Backlog")
                 ]
-                if len(reconstructed_points) == 1:
-                    pt = reconstructed_points[0]
-                    rec_kpis = [{
-                        "label": "Backlog observado",
-                        "value": pt["value"],
-                        "unit": f"Observado em {_fmt_iso(pt['at'])}",
-                        "title": "Backlog histórico reconstruído por eventos OTRS no horário indicado.",
-                    }]
-                else:
-                    first_pt, last_pt = reconstructed_points[0], reconstructed_points[-1]
-                    rec_kpis = [
-                        {
-                            "label": "Backlog inicial",
-                            "value": first_pt["value"],
-                            "unit": f"Observado em {_fmt_iso(first_pt['at'])}",
-                            "title": "Backlog histórico reconstruído no primeiro ponto coberto do período.",
-                        },
-                        {
-                            "label": "Backlog final",
-                            "value": last_pt["value"],
-                            "unit": f"Observado em {_fmt_iso(last_pt['at'])}",
-                            "title": "Backlog histórico reconstruído no último ponto coberto do período.",
-                        },
-                    ]
-                operational["primary_kpis"] = [rec_kpis[0], *non_backlog_primary, *rec_kpis[1:]]
-                operational["period"]["backlog_initial"] = reconstructed_points[0]["value"]
-                operational["period"]["backlog_final"] = reconstructed_points[-1]["value"]
-                operational["period"]["backlog_history_available"] = True
+                init_val = period_ledger["backlog_initial"]
+                final_val = period_ledger["backlog_final"]
+                delta_val = period_ledger["backlog_delta"]
+                is_partial = period_ledger["is_partial"]
+                final_label = "Backlog atual (parcial)" if is_partial else "Backlog final"
+                final_unit = (
+                    f"Parcial até {period_ledger['end_label']}"
+                    if is_partial and period_ledger.get("end_label")
+                    else (f"Fechamento em {period_ledger['end_label']}" if period_ledger.get("end_label") else "Sem cobertura")
+                )
+                init_unit = (
+                    f"Saldo em {period_ledger['start_label']}"
+                    if init_val is not None and period_ledger.get("start_label")
+                    else "Sem cobertura no início"
+                )
+                rec_kpis = [
+                    {
+                        "label": "Backlog inicial",
+                        "value": init_val if init_val is not None else "\u2014",
+                        "unit": init_unit,
+                        "title": "Pendências (OPEN/PENDING, sem improcedentes) existentes exatamente no início do período selecionado.",
+                    },
+                    *non_backlog_primary,
+                    {
+                        "label": final_label,
+                        "value": final_val if final_val is not None else "\u2014",
+                        "unit": final_unit,
+                        "title": (
+                            "Saldo pendente parcial até o último evento sincronizado (período em andamento)."
+                            if is_partial else
+                            "Saldo pendente no encerramento exato do período (Backlog inicial + entradas − saídas)."
+                        ),
+                    },
+                ]
+                if delta_val is not None:
+                    delta_display = f"+{delta_val}" if delta_val > 0 else str(delta_val)
+                    rec_kpis.append({
+                        "label": "Variação do backlog",
+                        "value": delta_display,
+                        "unit": "saldo líquido no período",
+                        "title": (
+                            f"Inicial ({init_val}) + entradas ({period_ledger['entries_total']}) "
+                            f"− saídas ({period_ledger['exits_total']}) = {final_val}."
+                        ),
+                    })
+                operational["primary_kpis"] = rec_kpis
+                operational["period"]["backlog_initial"] = init_val
+                operational["period"]["backlog_final"] = final_val
+                operational["period"]["backlog_delta"] = delta_val
+                operational["period"]["backlog_is_partial"] = is_partial
+                operational["period"]["backlog_history_available"] = bool(period_ledger["end_covered"] or period_ledger["start_covered"])
+                operational["period"]["reopenings"] = period_ledger["entries_reopened"]
+                operational["period"]["transfer_in"] = period_ledger["entries_transfer_in"]
+                operational["period"]["transfer_out"] = period_ledger["exits_transfer_out"]
+                operational["period"]["canceled_exits"] = period_ledger["exits_canceled"]
+                operational["period"]["other_exits"] = period_ledger["exits_other"]
+                operational["period"]["eligible_new"] = period_ledger["entries_new"]
+                operational["period"]["ledger_resolved"] = period_ledger["exits_resolved"]
+                if period_ledger["entries_reopened"] is not None:
+                    operational["secondary_kpis"].insert(1, {
+                        "label": "Reaberturas",
+                        "value": period_ledger["entries_reopened"],
+                        "unit": "retornos ao pendente",
+                        "title": "Retornos ao estado operacional pendente (OPEN/PENDING) registrados no período.",
+                    })
         date_field = self._metric_date_field(metric)
         if metric in self.SNAPSHOT_METRICS:
             temporal_rows = filtered
@@ -445,6 +523,14 @@ class AnalyticsQueryService:
         series = self._series(analysis_rows, metric, buckets, allowed_links, selected_value)
         temporal = self._monthly_calendar(
             analysis_rows, metric, start, end, query["selected_month"], series, allowed_links,
+            unbounded_rows=operational_rows,
+            scope=scope,
+            filters=filters,
+            user=user,
+            calendar_metric=query["calendar_metric"],
+            history_bounds=history_bounds,
+            include_cancelled=include_cancelled,
+            include_improcedente=include_improcedente,
         )
         grouped = self._grouped(analysis_rows, metric, group, allowed_links, buckets)
         provider_quality = self._provider_quality(analysis_rows, allowed_links)
@@ -483,6 +569,7 @@ class AnalyticsQueryService:
         chart_specs = self._chart_specs(
             metric, group, filters, series, top, grain, selected_value,
             previous_series, previous_grouped, rows=analysis_rows, links=allowed_links,
+            provider_quality=provider_quality,
         )
         if temporal:
             chart_specs.insert(1, temporal.pop("chart_spec"))
@@ -524,12 +611,15 @@ class AnalyticsQueryService:
                                   else "data de resolu\u00e7\u00e3o" if metric in {"resolved_tickets", "closed_tickets", "resolved_closed_tickets"}
                                   else "data de cancelamento" if metric == "canceled_tickets"
                                   else "data de cria\u00e7\u00e3o"),
-            "provider_count": len(options["provider"]), "options": options,
+            "provider_count": len(options["provider"]) if options else 0,
+            "options": options,
+            "history_bounds": history_bounds,
             "normalized_query": {"scope": scope, "metric": metric, "start": start.isoformat(), "end": end.isoformat(),
                                  "group_by": group, "filters": filters,
                                  "include_cancelled": include_cancelled,
                                  "include_improcedente": include_improcedente,
-                                 "selected_month": temporal["selected_month"] if temporal else None},
+                                 "selected_month": temporal["selected_month"] if temporal else None,
+                                 "calendar_metric": temporal.get("calendar_metric") if temporal else query["calendar_metric"]},
             "meta": {"demo": False, "period_semantics": date_field,
                      "backlog_is_current_snapshot": metric in self.SNAPSHOT_METRICS,
                      "backlog_statuses": BACKLOG_STATUSES,
@@ -587,33 +677,55 @@ class AnalyticsQueryService:
 
     @staticmethod
     def _backlog_history_meta(tickets):
-        from django.db.models import Count, F, Min, Q
+        """Lightweight coverage metadata without a full-table closure scan."""
+        from django.db.models import Min
         from django.utils import timezone
+        from aplicativos.integracoes.models import OTRSBacklogHistory
+        from aplicativos.integracoes.otrs_queues import NOC_HISTORY_SCOPE
 
-        terminal_states = TERMINAL_QUERY_STATUSES
-        history_rows = tickets.annotate(_history_closed_at=_operational_closure_expression())
-        result = history_rows.aggregate(
-            first_ticket_at=Min("source_created_at"),
-            missing_created_at=Count("pk", filter=Q(source_created_at__isnull=True), distinct=True),
-            missing_terminal_at=Count(
-                "pk", filter=Q(business_status__in=terminal_states, _history_closed_at__isnull=True),
-                distinct=True,
-            ),
-            invalid_terminal_at=Count(
-                "pk", filter=Q(business_status__in=terminal_states)
-                & Q(_history_closed_at__lt=F("source_created_at")), distinct=True,
-            ),
+        cov = OTRSBacklogHistory.objects.filter(queue_name=NOC_HISTORY_SCOPE).only("earliest_at", "through").first()
+        first_ticket_at = cov.earliest_at if cov else tickets.aggregate(first=Min("source_created_at"))["first"]
+        return {
+            "first_ticket_at": first_ticket_at,
+            "history_start": timezone.localtime(first_ticket_at).date() if first_ticket_at else None,
+            "date_fields_complete": bool(first_ticket_at),
+            "history_complete": False,
+        }
+
+    @staticmethod
+    def _history_bounds(scoped_tickets):
+        """Return actual min/max historical coverage dates for unlimited Cockpit navigation."""
+        from django.db.models import Max, Min
+        from django.utils import timezone
+        from aplicativos.integracoes.models import OTRSBacklogHistory
+        from aplicativos.integracoes.otrs_queues import NOC_HISTORY_SCOPE
+
+        today = timezone.localdate()
+        agg = scoped_tickets.aggregate(
+            min_created=Min("source_created_at"),
+            max_created=Max("source_created_at"),
         )
-        first_ticket_at = result["first_ticket_at"]
-        result["history_start"] = timezone.localtime(first_ticket_at).date() if first_ticket_at else None
-        result["date_fields_complete"] = bool(first_ticket_at) and not any((
-            result["missing_created_at"], result["missing_terminal_at"], result["invalid_terminal_at"],
-        ))
-        # O mirror stores only the latest ticket state. It has no durable ledger
-        # of reopenings, queue transfers, or every historical state transition,
-        # so complete date fields alone cannot establish historical stock.
-        result["history_complete"] = False
-        return result
+        cov = OTRSBacklogHistory.objects.filter(queue_name=NOC_HISTORY_SCOPE).only("earliest_at", "through").first()
+        min_dt = agg.get("min_created")
+        if cov and cov.earliest_at and (min_dt is None or cov.earliest_at < min_dt):
+            min_dt = cov.earliest_at
+        max_dt = agg.get("max_created")
+        min_date = timezone.localtime(min_dt).date() if min_dt else today.replace(day=1)
+        max_date = max(timezone.localtime(max_dt).date(), today) if max_dt else today
+        min_month = min_date.strftime("%Y-%m")
+        max_month = today.strftime("%Y-%m")
+        available_years = list(range(min_date.year, today.year + 1))
+        return {
+            "min_date": min_date.isoformat(),
+            "max_date": max_date.isoformat(),
+            "min_month": min_month,
+            "max_month": max_month,
+            "today": today.isoformat(),
+            "backlog_earliest_date": timezone.localtime(cov.earliest_at).date().isoformat() if cov and cov.earliest_at else None,
+            "backlog_through_date": timezone.localtime(cov.through).date().isoformat() if cov and cov.through else None,
+            "backlog_through_at": timezone.localtime(cov.through).isoformat() if cov and cov.through else None,
+            "available_years": available_years,
+        }
 
     @classmethod
     def _operational_summary(cls, rows, scope, start, end, metric, history_meta, *,
@@ -841,6 +953,30 @@ class AnalyticsQueryService:
             *([kpi("Cancelados", canceled_total, "tickets cancelados no período")] if include_cancelled or metric == "canceled_tickets" else []),
             *backlog_kpis[1:],
         ]
+        today_local = as_of.date()
+        effective_end_date = min(end, today_local)
+        elapsed_days = max(0, (effective_end_date - start).days + 1) if start <= effective_end_date else 0
+        average_per_day = round(entries_total / elapsed_days, 1) if elapsed_days else None
+
+        peak_day_iso = None
+        peak_day_value = 0
+        if entries_total and observed_end > start_at:
+            from collections import Counter
+            day_rows = entries.filter(
+                business_statuses_query("business_status", tuple(entry_states)),
+            )
+            if not flow_improper:
+                day_rows = day_rows.exclude(responsibility_normalized="IMPROCEDENTE")
+            local_zone = ZoneInfo(settings.TIME_ZONE)
+            day_counts = Counter()
+            for _pk, created_at in day_rows.order_by().values_list("pk", "source_created_at").distinct().iterator(chunk_size=2000):
+                if created_at is not None:
+                    day_counts[created_at.astimezone(local_zone).date()] += 1
+            if day_counts:
+                best_day, best_val = max(day_counts.items(), key=lambda item: (item[1], -item[0].toordinal()))
+                peak_day_iso = best_day.isoformat()
+                peak_day_value = best_val
+
         if scope == "cancellation":
             primary = [kpi(label, stage_counts[key], stage=key,
                            title=cls._stage_title(key, queue))
@@ -855,12 +991,29 @@ class AnalyticsQueryService:
                 kpi("Novos no período", entries_total, "tickets criados"),
                 kpi("Resolvidos no período", closed_total, "tickets com data efetiva de resolução"),
                 *([kpi("Cancelados", canceled_total, "tickets cancelados no período")] if include_cancelled or metric == "canceled_tickets" else []),
+                kpi("Média diária", average_per_day, f"tickets/dia · {elapsed_days} dias decorridos" if elapsed_days else "sem dias decorridos"),
                 kpi("Tempo médio de resolução", average_hours, "horas"),
                 kpi("Tickets acima de 24h", older_than_day),
             ]
         else:
             primary = flow_primary
+            peak_label = (
+                f"em {date.fromisoformat(peak_day_iso).strftime('%d/%m/%Y')}"
+                if peak_day_iso else "sem ocorrências"
+            )
             secondary = [
+                kpi(
+                    "Média diária",
+                    average_per_day,
+                    f"tickets/dia · {elapsed_days} dias decorridos" if elapsed_days else "sem dias decorridos",
+                    title="Total de novos chamados no período dividido apenas pelos dias decorridos (nunca divide por dias futuros).",
+                ),
+                kpi(
+                    "Dia de maior volume",
+                    peak_day_value if peak_day_iso else "\u2014",
+                    peak_label,
+                    title="Dia calendário com maior quantidade de novos chamados no período selecionado.",
+                ),
                 kpi("Tempo médio de resolução", average_hours, "horas"),
                 kpi("Tickets acima de 24h", older_than_day),
                 kpi("Tickets acima de 72h", older_than_72h),
@@ -886,6 +1039,10 @@ class AnalyticsQueryService:
             "entries": entries_total, "closed": closed_total, "canceled": canceled_total, "balance": balance,
             "net": balance, "variation_percent": variation_percent,
             "average_resolution_hours": average_hours,
+            "average_per_day": average_per_day,
+            "elapsed_days": elapsed_days,
+            "peak_day": peak_day_iso,
+            "peak_day_value": peak_day_value,
             "backlog_initial": backlog_initial, "backlog_final": backlog_final,
             "backlog_history_available": history_available,
         }
@@ -1282,7 +1439,8 @@ class AnalyticsQueryService:
 
     @classmethod
     def _chart_specs(cls, metric, group, filters, series, grouped, grain, total,
-                     previous_series=(), previous_grouped=(), *, rows=None, links=None):
+                     previous_series=(), previous_grouped=(), *, rows=None, links=None,
+                     provider_quality=None):
         specs = []
         prior_time = [row["value"] for row in previous_series]
         if metric not in cls.SNAPSHOT_METRICS:
@@ -1305,7 +1463,11 @@ class AnalyticsQueryService:
         def dimension_spec(dimension, dimension_rows, *, complementary=False):
             denominator = total
             if dimension == "provider" and metric not in {"links_affected", "recurrences"} and not dimension_rows[0].get("share"):
-                denominator = cls._provider_quality(rows, links)["identified"] if rows is not None else total
+                denominator = (
+                    provider_quality["identified"]
+                    if provider_quality is not None
+                    else (cls._provider_quality(rows, links)["identified"] if rows is not None else total)
+                )
             entries = []
             for row in dimension_rows[:10]:
                 raw = row.get("dimension", "")
@@ -1365,96 +1527,290 @@ class AnalyticsQueryService:
         return "tickets"
 
     @classmethod
-    def _monthly_calendar(cls, rows, metric, start, end, requested_month, overview, links):
-        if metric in cls.SNAPSHOT_METRICS:
-            return None
+    def _monthly_calendar(
+        cls,
+        rows,
+        metric,
+        start,
+        end,
+        requested_month,
+        overview,
+        links,
+        *,
+        unbounded_rows=None,
+        scope="support",
+        filters=None,
+        user=None,
+        calendar_metric=None,
+        history_bounds=None,
+        include_cancelled=True,
+        include_improcedente=True,
+    ):
+        if metric in cls.SNAPSHOT_METRICS and not calendar_metric:
+            calendar_metric = "backlog"
 
-        month_keys = _months(start, end)
-        month_buckets = [(key, cls._month_label(key), bucket_start, bucket_end)
-                         for key, bucket_start, bucket_end in _month_buckets(start, end)]
-        if overview and all(len(item["key"]) == 7 for item in overview):
+        cal_metric = calendar_metric or (
+            "resolved"
+            if metric in {"resolved_tickets", "closed_tickets", "resolved_closed_tickets"}
+            else "backlog" if metric == "backlog" else "created"
+        )
+        if cal_metric not in {"created", "resolved", "backlog"}:
+            cal_metric = "created"
+
+        today = timezone.localdate()
+        bounds = history_bounds or {}
+        min_month = bounds.get("min_month") or start.strftime("%Y-%m")
+        max_month = max(bounds.get("max_month") or today.strftime("%Y-%m"), end.strftime("%Y-%m"), today.strftime("%Y-%m"))
+        if requested_month and requested_month < min_month:
+            min_month = requested_month
+        if requested_month and requested_month > max_month:
+            max_month = requested_month
+
+        # Months inside the active query range (for quick reference), PLUS unlimited navigation bounds.
+        query_month_keys = _months(start, end)
+        all_month_keys = _months(_month_date(min_month), _month_date(max_month))
+        month_buckets = [
+            (key, cls._month_label(key), bucket_start, bucket_end)
+            for key, bucket_start, bucket_end in _month_buckets(start, end)
+        ]
+        if overview and all(len(item["key"]) == 7 for item in overview) and cal_metric == "created" and metric not in cls.SNAPSHOT_METRICS:
             month_values = {item["key"]: item["value"] for item in overview}
-        else:
+        elif metric not in cls.SNAPSHOT_METRICS:
             month_values = cls._aggregate_period_values(rows, metric, month_buckets, links)
+        else:
+            month_values = {}
 
         available = []
-        for key in month_keys:
-            year, month_number = map(int, key.split("-"))
+        for key in all_month_keys:
             long_label = cls._month_label(key, long=True)
             available.append({
-                "key": key, "label": f"{long_label.split(' de ')[0]}/{year}",
-                "short_label": cls._month_label(key), "full_label": long_label,
-                "value": month_values.get(key, 0),
+                "key": key,
+                "label": f"{long_label.split(' de ')[0]}/{key[:4]}",
+                "short_label": cls._month_label(key),
+                "full_label": long_label,
+                "value": month_values.get(key) if key in query_month_keys else None,
+                "in_query_range": key in query_month_keys,
             })
-        latest_with_data = next((item for item in reversed(available) if item["value"] > 0), None)
+
+        in_query_available = [item for item in available if item["in_query_range"]]
+        latest_with_data = next((item for item in reversed(in_query_available) if (item["value"] or 0) > 0), None)
         selected = next((item for item in available if item["key"] == requested_month), None)
-        selected = selected or latest_with_data or (available[-1] if available else None)
+        selected = selected or latest_with_data or (in_query_available[-1] if in_query_available else (available[-1] if available else None))
         if not selected:
             return None
+
+        sel_idx = next((idx for idx, item in enumerate(available) if item["key"] == selected["key"]), 0)
+        prev_month = available[sel_idx - 1]["key"] if sel_idx > 0 else None
+        next_month = available[sel_idx + 1]["key"] if sel_idx + 1 < len(available) else None
 
         year, month_number = map(int, selected["key"].split("-"))
         month_start = date(year, month_number, 1)
         month_end = cls._month_end(month_start)
+        month_start_utc, month_end_utc = _date_boundaries(month_start, month_end)
         _grain, day_buckets = _time_buckets(month_start, month_end)
-        day_values = cls._aggregate_period_values(rows, metric, day_buckets, links)
+        standalone_month = not (start <= month_end and end >= month_start)
+
+        day_values = {}
+        day_backlog_meta = {}
+        backlog_month_ledger = None
+        min_data_date = date.fromisoformat(bounds["min_date"]) if bounds.get("min_date") else None
+        backlog_earliest_date = date.fromisoformat(bounds["backlog_earliest_date"]) if bounds.get("backlog_earliest_date") else None
+
+        if cal_metric == "backlog" and scope == "support":
+            from .backlog_history import reconstructed_backlog
+            rec = reconstructed_backlog(
+                user=user,
+                links=links,
+                filters=filters or {},
+                buckets=day_buckets,
+                period_start=month_start_utc,
+                period_end=month_end_utc,
+                apply_filters=cls._apply_filters,
+            )
+            backlog_month_ledger = rec.get("period_ledger")
+            for key, pt in (rec.get("points") or {}).items():
+                day_values[key] = pt.get("value")
+                day_backlog_meta[key] = pt
+            unit = "pendentes"
+        else:
+            source_qs = unbounded_rows if unbounded_rows is not None else rows
+            if cal_metric == "resolved":
+                cal_qs = source_qs.filter(business_status_query("business_status", RESOLVED_STATUS))
+                if not include_improcedente:
+                    cal_qs = cal_qs.exclude(responsibility_normalized="IMPROCEDENTE")
+                cal_qs = cal_qs.annotate(**{
+                    OPERATIONAL_RESOLUTION_FIELD: operational_resolution_expression(),
+                }).filter(**{
+                    f"{OPERATIONAL_RESOLUTION_FIELD}__gte": month_start_utc,
+                    f"{OPERATIONAL_RESOLUTION_FIELD}__lt": month_end_utc,
+                })
+                day_values = cls._aggregate_period_values(cal_qs, "resolved_tickets", day_buckets, links)
+                unit = "resolvidos"
+            else:
+                # Default "created" (or active metric when metric is links_affected/recurrences/canceled)
+                if not standalone_month and metric in {"links_affected", "recurrences", "canceled_tickets", "open_tickets", "pending_tickets", "scheduled_tickets"}:
+                    day_values = cls._aggregate_period_values(rows, metric, day_buckets, links)
+                    unit = cls._chart_unit(metric)
+                else:
+                    cal_qs = cls.canonical_created_tickets(
+                        source_qs,
+                        include_cancelled=include_cancelled,
+                        include_improcedente=include_improcedente,
+                    ).filter(
+                        source_created_at__gte=month_start_utc,
+                        source_created_at__lt=month_end_utc,
+                    )
+                    day_values = cls._aggregate_period_values(cal_qs, "tickets", day_buckets, links)
+                    unit = "novos"
+
         calendar_rows = []
-        in_range_values = []
+        covered_elapsed_values = []
         for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month_number):
             row = []
             for day in week:
                 inside_month = day.month == month_number
-                inside_period = inside_month and start <= day <= end
-                value = day_values.get(day.isoformat(), 0) if inside_period else 0
-                if inside_period:
-                    in_range_values.append((day, value))
+                if not inside_month:
+                    row.append({
+                        "date": day.isoformat(), "day": None, "value": None,
+                        "inside_month": False, "inside_query_period": False,
+                        "day_status": "outside", "is_partial": False, "has_data": False,
+                    })
+                    continue
+
+                day_iso = day.isoformat()
+                inside_period = True if standalone_month else (start <= day <= end)
+                is_future = day > today
+                is_today = day == today
+                if is_future:
+                    day_status = "future"
+                    val = None
+                elif cal_metric == "backlog":
+                    pt = day_backlog_meta.get(day_iso)
+                    if pt is None or pt.get("value") is None:
+                        day_status = "no_coverage"
+                        val = None
+                    else:
+                        day_status = "today" if is_today else "normal"
+                        val = pt["value"]
+                else:
+                    if min_data_date and day < min_data_date:
+                        day_status = "no_coverage"
+                        val = None
+                    else:
+                        day_status = "today" if is_today else "normal"
+                        val = day_values.get(day_iso, 0)
+
+                if inside_period and day_status in {"normal", "today"} and val is not None:
+                    covered_elapsed_values.append((day, val))
+
+                pt_meta = day_backlog_meta.get(day_iso) or {}
                 row.append({
-                    "date": day.isoformat(), "day": day.day if inside_month else None,
-                    "value": value if inside_month else None,
-                    "inside_month": inside_month, "inside_query_period": inside_period,
-                    "has_data": bool(inside_period and value),
+                    "date": day_iso,
+                    "day": day.day,
+                    "value": val,
+                    "inside_month": True,
+                    "inside_query_period": inside_period,
+                    "day_status": day_status,
+                    "is_partial": is_today,
+                    "has_data": bool(inside_period and val is not None and val > 0),
+                    "backlog_initial": pt_meta.get("backlog_initial"),
+                    "backlog_delta": pt_meta.get("backlog_delta"),
                 })
             calendar_rows.append(row)
 
-        active_days = [(day, value) for day, value in in_range_values if value > 0]
+        active_days = [(day, value) for day, value in covered_elapsed_values if value > 0]
         peak_day, peak_value = max(active_days, key=lambda item: (item[1], -item[0].day)) if active_days else (None, 0)
-        month_total = month_values.get(selected["key"], 0)
-        query_day_count = sum(1 for day, _value in in_range_values if start <= day <= end)
-        daily_sum = sum(value for _day, value in in_range_values)
-        unit = cls._chart_unit(metric)
+        elapsed_covered_count = len(covered_elapsed_values)
+        daily_sum = sum(value for _day, value in covered_elapsed_values)
+
+        if cal_metric == "backlog":
+            month_total = backlog_month_ledger["backlog_final"] if backlog_month_ledger else (
+                covered_elapsed_values[-1][1] if covered_elapsed_values else None
+            )
+            month_initial = backlog_month_ledger["backlog_initial"] if backlog_month_ledger else None
+            avg_val = round(daily_sum / elapsed_covered_count, 1) if elapsed_covered_count else None
+        else:
+            month_total = daily_sum
+            month_initial = None
+            avg_val = round(daily_sum / elapsed_covered_count, 1) if elapsed_covered_count else 0
+
         summary = {
             "total": month_total,
-            "daily_total": daily_sum,
-            "average_per_day": round(month_total / query_day_count, 1) if query_day_count else 0,
+            "backlog_initial": month_initial,
+            "daily_total": daily_sum if cal_metric != "backlog" else None,
+            "average_per_day": avg_val,
+            "average_denominator_days": elapsed_covered_count,
+            "average_denominator_label": (
+                f"{elapsed_covered_count} dias decorridos com cobertura"
+                if elapsed_covered_count else "sem dias decorridos com cobertura"
+            ),
             "peak_day": peak_day.isoformat() if peak_day else None,
             "peak_value": peak_value,
             "days_with_occurrence": len(active_days),
-            "days_in_query_period": query_day_count,
+            "days_in_query_period": elapsed_covered_count,
+            "standalone_month": standalone_month,
+            "calendar_metric": cal_metric,
             "unit": unit,
         }
         flat_days = [day for week in calendar_rows for day in week]
-        max_daily = max((item["value"] or 0 for item in flat_days if item["inside_query_period"]), default=0)
+        max_daily = max(
+            (item["value"] for item in flat_days if item["inside_month"] and item["value"] is not None),
+            default=0,
+        )
+        month_name_pt = cls._month_label(selected["key"], long=True).split(" de ")[0]
         for item in flat_days:
-            value = item["value"] or 0
-            item["share_of_month"] = round(value * 100 / daily_sum, 1) if item["inside_query_period"] and daily_sum else 0
-            item["intensity"] = round(value / max_daily, 3) if item["inside_query_period"] and max_daily else 0
-            item["accessible_label"] = (
-                f"{item['day']} de {cls._month_label(selected['key'], long=True).split(' de ')[0]} de {year}, "
-                f"{value} {unit}" if item["inside_month"] and item["inside_query_period"]
-                else "Fora do período analisado" if item["inside_month"] else ""
+            val = item["value"]
+            item["share_of_month"] = (
+                round(val * 100 / daily_sum, 1)
+                if cal_metric != "backlog" and item["inside_query_period"] and val is not None and daily_sum
+                else 0
             )
+            item["intensity"] = (
+                round(val / max_daily, 3)
+                if item["inside_query_period"] and val is not None and max_daily
+                else 0
+            )
+            if not item["inside_month"]:
+                item["accessible_label"] = ""
+            elif item["day_status"] == "future":
+                item["accessible_label"] = f"{item['day']} de {month_name_pt} de {year}, dia futuro"
+            elif item["day_status"] == "no_coverage":
+                item["accessible_label"] = f"{item['day']} de {month_name_pt} de {year}, sem cobertura histórica"
+            elif item["day_status"] == "today":
+                item["accessible_label"] = f"{item['day']} de {month_name_pt} de {year} (parcial hoje), {val} {unit}"
+            else:
+                item["accessible_label"] = f"{item['day']} de {month_name_pt} de {year}, {val} {unit}"
 
         calendar_spec = {
-            "key": "monthly-calendar", "type": "monthly_calendar",
-            "title": f"Detalhe de {selected['label']}", "month": selected["key"],
-            "month_title": selected["full_label"], "unit": unit,
+            "key": "monthly-calendar",
+            "type": "monthly_calendar",
+            "title": f"Detalhe de {selected['label']}",
+            "month": selected["key"],
+            "month_title": selected["full_label"],
+            "calendar_metric": cal_metric,
+            "unit": unit,
             "weekdays": ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"],
-            "weeks": calendar_rows, "summary": summary,
+            "weeks": calendar_rows,
+            "summary": summary,
         }
         return {
-            "overview": overview, "available_months": available,
-            "selected_month": selected["key"], "selected_month_label": selected["label"],
-            "calendar_days": flat_days, "calendar_weeks": calendar_rows,
-            "weekdays": calendar_spec["weekdays"], "month_summary": summary, "unit": unit, "chart_spec": calendar_spec,
+            "overview": overview,
+            "available_months": available,
+            "available_years": bounds.get("available_years") or sorted({int(k[:4]) for k in all_month_keys}),
+            "selected_month": selected["key"],
+            "selected_month_label": selected["label"],
+            "prev_month": prev_month,
+            "next_month": next_month,
+            "min_month": min_month,
+            "max_month": max_month,
+            "calendar_metric": cal_metric,
+            "standalone_month": standalone_month,
+            "calendar_days": flat_days,
+            "calendar_weeks": calendar_rows,
+            "weekdays": calendar_spec["weekdays"],
+            "month_summary": summary,
+            "unit": unit,
+            "chart_spec": calendar_spec,
         }
 
     @classmethod
@@ -1512,10 +1868,7 @@ class AnalyticsQueryService:
         default_group = {"support": "provider", "cancellation": "cancellation_stage",
                          "general": "operational_origin"}[scope]
         raw_group = payload.get("group_by") or default_group
-        if raw_group == "project" and scope in {"cancellation", "general"}:
-            group = raw_group
-        else:
-            group = cls.LEGACY_DIMENSIONS.get(raw_group, raw_group)
+        group = cls.LEGACY_DIMENSIONS.get(raw_group, raw_group)
         if metric not in cls.METRICS or group not in cls.DIMENSIONS:
             raise ValueError("M\u00e9trica ou dimens\u00e3o n\u00e3o autorizada.")
 
@@ -1548,6 +1901,10 @@ class AnalyticsQueryService:
                 normalized = normalized.upper()
             elif canonical == "termination_reason":
                 normalized = ClosingReasonCanonicalizer.key(normalized)
+            elif canonical == "client":
+                normalized = cls.CLIENT_CANONICAL.get(normalized.casefold(), normalized)
+            elif canonical in {"circuit", "ticket_number", "city"}:
+                normalized = normalized[:120]
             filters[canonical] = normalized
         if filters.get("stage") and filters["stage"] not in cls.STAGE_LABELS:
             raise ValueError("Etapa do cancelamento inválida.")
@@ -1569,8 +1926,13 @@ class AnalyticsQueryService:
         selected_month = payload.get("selected_month") or None
         if selected_month:
             selected_month = _month_date(selected_month).strftime("%Y-%m")
-        def option_enabled(key):
-            value = payload.get(key, True)
+        calendar_metric = payload.get("calendar_metric") or None
+        if calendar_metric is not None:
+            calendar_metric = str(calendar_metric).strip().lower()
+            if calendar_metric not in {"created", "resolved", "backlog"}:
+                raise ValueError("Indicador do calendário mensal inválido.")
+        def option_enabled(key, default=True):
+            value = payload.get(key, default)
             if isinstance(value, bool):
                 return value
             if value in (1, "1", "true", "True", "on", "yes"):
@@ -1579,16 +1941,19 @@ class AnalyticsQueryService:
                 return False
             raise ValueError("Op\u00e7\u00e3o gerencial inv\u00e1lida.")
 
-        include_cancelled = option_enabled("include_cancelled")
-        include_improcedente = option_enabled("include_improcedente")
+        include_cancelled = option_enabled("include_cancelled", True)
+        include_improcedente = option_enabled("include_improcedente", True)
+        include_options = option_enabled("include_options", True)
         if metric == "backlog":
             include_improcedente = False
         elif filters.get("responsibility") == "IMPROCEDENTE":
             include_improcedente = True
         return {"scope": scope, "metric": metric, "group_by": group, "start": start, "end": end,
                 "filters": filters, "compare_to": compare, "selected_month": selected_month,
+                "calendar_metric": calendar_metric,
                 "include_cancelled": include_cancelled,
-                "include_improcedente": include_improcedente}
+                "include_improcedente": include_improcedente,
+                "include_options": include_options}
 
     @staticmethod
     def _month_end(month_start):
@@ -1637,19 +2002,22 @@ class AnalyticsQueryService:
         previous_rows = filtered.filter(**{f"{date_field}__gte": previous_from, f"{date_field}__lt": previous_to})
         previous_rows = AnalyticsQueryService._metric_rows(filtered, previous_rows, metric)
         previous_value = AnalyticsQueryService._metric_value(previous_rows, metric, links)
-        _, previous_buckets = _time_buckets(previous_start, previous_end)
-        previous_series = AnalyticsQueryService._series(previous_rows, metric, previous_buckets, links, previous_value)
-        grouped = AnalyticsQueryService._grouped(previous_rows, metric, query["group_by"], links, previous_buckets)
+        previous_series = []
         previous_grouped = []
-        denominator = previous_value
-        quality = None if metric in {"links_affected", "recurrences"} else AnalyticsQueryService._provider_quality(previous_rows, links)
-        if quality and query["group_by"] == "provider" and metric not in {"links_affected", "recurrences"}:
-            denominator = quality["identified"]
-        for row in list(grouped[:10]):
-            raw = row["dimension"] if row["dimension"] not in (None, "") else "N\\u00e3o classificado"
-            label = AnalyticsQueryService._dimension_label(query["group_by"], raw)
-            previous_grouped.append({"label": label, "value": row["value"],
-                                     "share": round(row["value"] * 100 / denominator, 1) if denominator else 0})
+        quality = None
+        if query["compare_to"]:
+            _, previous_buckets = _time_buckets(previous_start, previous_end)
+            previous_series = AnalyticsQueryService._series(previous_rows, metric, previous_buckets, links, previous_value)
+            grouped = AnalyticsQueryService._grouped(previous_rows, metric, query["group_by"], links, previous_buckets)
+            denominator = previous_value
+            quality = None if metric in {"links_affected", "recurrences"} else AnalyticsQueryService._provider_quality(previous_rows, links)
+            if quality and query["group_by"] == "provider" and metric not in {"links_affected", "recurrences"}:
+                denominator = quality["identified"]
+            for row in list(grouped[:10]):
+                raw = row["dimension"] if row["dimension"] not in (None, "") else "N\u00e3o classificado"
+                label = AnalyticsQueryService._dimension_label(query["group_by"], raw)
+                previous_grouped.append({"label": label, "value": row["value"],
+                                         "share": round(row["value"] * 100 / denominator, 1) if denominator else 0})
         difference = current_value - previous_value
         return {"current_value": current_value, "previous_value": previous_value,
                 "absolute_change": difference,
@@ -1682,6 +2050,8 @@ class AnalyticsQueryService:
                 filtered = filtered.filter(business_status_query("business_status", source_state))
             else:  # Retain compatibility for saved queries that used raw OTRS state names.
                 filtered = filtered.filter(external_state_name=source_state)
+        if filters.get("ticket_number"):
+            filtered = filtered.filter(ticket_number__icontains=filters["ticket_number"])
         if filters.get("responsible") == "unassigned":
             filtered = filtered.filter(Q(responsible_user_id__isnull=True) | Q(responsible_user_id=0))
         elif filters.get("responsible") == "assigned":
@@ -1693,7 +2063,6 @@ class AnalyticsQueryService:
             )
         priority = filters.get("priority")
         if priority == "high-critical":
-            import unicodedata
             names = list(filtered.exclude(priority_name="").values_list("priority_name", flat=True).distinct())
             selected = [name for name in names if unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().casefold() in {"alto", "critico"}]
             filtered = filtered.filter(priority_name__in=selected)
@@ -1702,29 +2071,76 @@ class AnalyticsQueryService:
         reason = filters.get("termination_reason")
         if reason:
             filtered = filtered.filter(closing_code_raw__in=ClosingReasonCanonicalizer.raw_values(reason))
-        link_filters = {cls.LINK_FILTERS[key]: filters[key] for key in cls.LINK_FILTERS
-                        if key != "project" and filters.get(key)}
-        if link_filters:
+
+        # Apply scoped CMDB link filters (provider, uf, city, client, project, circuit) on the same allowed links.
+        link_qs = links
+        link_filtered = False
+        if filters.get("provider"):
+            link_qs = link_qs.filter(operator__name=filters["provider"])
+            link_filtered = True
+        if filters.get("uf"):
+            link_qs = link_qs.filter(state=filters["uf"])
+            link_filtered = True
+        if filters.get("city"):
+            def _norm_city(val):
+                f = unicodedata.normalize("NFKD", str(val or "").strip())
+                return "".join(c for c in f if not unicodedata.combining(c)).casefold()
+            target_city = _norm_city(filters["city"])
+            city_variants = [
+                raw for raw in links.exclude(city="").values_list("city", flat=True).distinct()
+                if _norm_city(raw) == target_city
+            ]
+            if city_variants:
+                link_qs = link_qs.filter(city__in=city_variants)
+            else:
+                link_qs = link_qs.filter(city__iexact=filters["city"])
+            link_filtered = True
+        if filters.get("client"):
+            client_val = filters["client"]
+            if client_val == "other":
+                link_qs = link_qs.exclude(contracting_client="").exclude(
+                    contracting_client__in=("Claro", "TELMEX", "Vivo", "Algar"),
+                )
+            elif client_val == "Claro":
+                link_qs = link_qs.filter(Q(contracting_client__iexact="Claro") | Q(contracting_client__iexact="TELMEX"))
+            else:
+                link_qs = link_qs.filter(contracting_client__iexact=client_val)
+            link_filtered = True
+        if filters.get("project"):
+            raw_proj = filters["project"]
+            catalog = set(
+                links.exclude(business_project="").values_list("business_project", flat=True).distinct()
+            ) | set(
+                links.exclude(legacy_project="").values_list("legacy_project", flat=True).distinct()
+            )
+            variants = matching_raw_projects(catalog, raw_proj)
+            proj_q = Q(business_project__iexact=raw_proj) | Q(legacy_project__iexact=raw_proj)
+            if variants:
+                proj_q |= Q(business_project__in=variants) | Q(legacy_project__in=variants)
+            else:
+                # Backward compatibility for saved views that stored a contracting client in project.
+                proj_q |= Q(contracting_client__iexact=raw_proj)
+            link_qs = link_qs.filter(proj_q)
+            link_filtered = True
+
+        circuit = filters.get("circuit")
+        if circuit:
+            circuit_link_ids = link_qs.filter(
+                Q(designation__icontains=circuit)
+                | Q(circuit__icontains=circuit)
+                | Q(source_number__icontains=circuit)
+                | Q(name__icontains=circuit)
+                | Q(source_config_item_id__icontains=circuit)
+            ).values("pk")
+            filtered = filtered.filter(
+                Q(config_items__is_present_in_source=True, config_items__cmdb_link_id__in=circuit_link_ids)
+                | Q(config_items__is_present_in_source=True, config_items__cmdb_link__in=link_qs, config_items__config_item_id__icontains=circuit)
+            )
+        elif link_filtered:
             filtered = filtered.filter(
                 config_items__is_present_in_source=True,
                 config_items__cmdb_link__is_present_in_source=True,
-                config_items__cmdb_link__in=links,
-                **link_filters,
-            )
-        if filters.get("project"):
-            filtered = filtered.filter(
-                Q(config_items__is_present_in_source=True,
-                  config_items__cmdb_link__is_present_in_source=True,
-                  config_items__cmdb_link__in=links,
-                  config_items__cmdb_link__business_project=filters["project"])
-                | Q(config_items__is_present_in_source=True,
-                    config_items__cmdb_link__is_present_in_source=True,
-                    config_items__cmdb_link__in=links,
-                    config_items__cmdb_link__contracting_client=filters["project"])
-                | Q(config_items__is_present_in_source=True,
-                    config_items__cmdb_link__is_present_in_source=True,
-                    config_items__cmdb_link__in=links,
-                    config_items__cmdb_link__legacy_project=filters["project"])
+                config_items__cmdb_link__in=link_qs,
             )
         return filtered.distinct()
 
@@ -1796,6 +2212,8 @@ class AnalyticsQueryService:
             field = {
                 "provider": "cmdb_link__operator__name",
                 "uf": "cmdb_link__state",
+                "city": "cmdb_link__city",
+                "client": "cmdb_link__contracting_client",
                 "status": "ticket__business_status",
                 "source_state": "ticket__business_status",
                 "service": "ticket__service_name",
@@ -1855,6 +2273,8 @@ class AnalyticsQueryService:
         field = {
             "provider": "config_items__cmdb_link__operator__name",
             "uf": "config_items__cmdb_link__state",
+            "city": "config_items__cmdb_link__city",
+            "client": "config_items__cmdb_link__contracting_client",
             "status": "business_status",
             "source_state": "business_status",
             "service": "service_name",
@@ -1877,12 +2297,35 @@ class AnalyticsQueryService:
                 default=F("business_status"), output_field=CharField(max_length=16),
             ))
         elif group == "project":
-            rows = rows.annotate(dimension=Coalesce(
-                NullIf(F("config_items__cmdb_link__business_project"), Value("")),
-                NullIf(F("config_items__cmdb_link__contracting_client"), Value("")),
-                NullIf(F("config_items__cmdb_link__legacy_project"), Value("")),
-                Value("N\u00e3o classificado"),
-            ))
+            # Canonicalize project spellings so "PROJETO BB" and "Banco do Brasil" merge into one group.
+            target_id_field = "config_items__cmdb_link_id" if metric == "links_affected" else "pk"
+            raw_pairs = rows.values_list(
+                target_id_field,
+                "config_items__cmdb_link__business_project",
+                "config_items__cmdb_link__legacy_project",
+                "config_items__cmdb_link__contracting_client",
+            ).distinct()
+            bucket_ids = defaultdict(set)
+            for item_id, bproj, lproj, cclient in raw_pairs.iterator(chunk_size=1000):
+                raw_name = bproj or lproj or cclient
+                label = display_project_name(raw_name) if raw_name else "N\u00e3o classificado"
+                bucket_ids[label or "N\u00e3o classificado"].add(item_id)
+            return sorted(
+                [{"dimension": label, "value": len(ids)} for label, ids in bucket_ids.items()],
+                key=lambda item: (-item["value"], item["dimension"].casefold()),
+            )
+        elif group == "client":
+            target_id_field = "config_items__cmdb_link_id" if metric == "links_affected" else "pk"
+            raw_pairs = rows.values_list(target_id_field, "config_items__cmdb_link__contracting_client").distinct()
+            bucket_ids = defaultdict(set)
+            for item_id, raw_client in raw_pairs.iterator(chunk_size=1000):
+                normalized = BusinessIdentityRules.client_for_token(raw_client or "") or (raw_client or "").strip()
+                label = normalized or "N\u00e3o classificado"
+                bucket_ids[label].add(item_id)
+            return sorted(
+                [{"dimension": label, "value": len(ids)} for label, ids in bucket_ids.items()],
+                key=lambda item: (-item["value"], item["dimension"].casefold()),
+            )
         else:
             rows = rows.annotate(dimension=Coalesce(NullIf(F(field), Value("")), Value("N\u00e3o classificado")))
         if group == "termination_reason":
@@ -1946,33 +2389,355 @@ class AnalyticsQueryService:
             {"value": "assigned", "label": "Atribu\u00eddo"},
             {"value": "unassigned", "label": "Sem respons\u00e1vel"},
         ]
+        # Single-pass scan for ticket-level option catalogs instead of 6 separate table scans.
+        statuses, queues, services, priorities, slas, raw_reasons = set(), set(), set(), set(), set(), set()
+        for bstatus, qname, sname, pname, slaname, reason_raw in (
+            tickets.order_by()
+            .values_list("business_status", "queue_name", "service_name", "priority_name", "sla_name", "closing_code_raw")
+            .distinct()
+        ):
+            if bstatus:
+                statuses.add(normalize_business_status(bstatus))
+            if qname:
+                queues.add(qname)
+            if sname:
+                services.add(sname)
+            if pname:
+                priorities.add(pname)
+            if slaname:
+                slas.add(slaname)
+            if reason_raw:
+                raw_reasons.add(reason_raw)
         result["status"] = [
             {"value": value, "label": cls.STATUS_LABELS[value]}
-            for value in sorted({normalize_business_status(item) for item in
-                                 tickets.values_list("business_status", flat=True).distinct()})
+            for value in sorted(statuses)
             if value in cls.STATUS_LABELS
         ]
         result["source_state"] = [dict(option) for option in result["status"]]
-        result["queue"] = list(tickets.exclude(queue_name="").values_list("queue_name", flat=True).distinct().order_by("queue_name"))
-        result["service"] = list(tickets.exclude(service_name="").values_list("service_name", flat=True).distinct().order_by("service_name"))
-        result["priority"] = list(tickets.exclude(priority_name="").values_list("priority_name", flat=True).distinct().order_by("priority_name"))
-        result["sla"] = list(tickets.exclude(sla_name="").values_list("sla_name", flat=True).distinct().order_by("sla_name"))
-        raw_reasons = tickets.exclude(closing_code_raw="").order_by().values_list("closing_code_raw", flat=True).distinct()
+        result["queue"] = sorted(queues)
+        result["service"] = sorted(services)
+        result["priority"] = sorted(priorities)
+        result["sla"] = sorted(slas)
         result["termination_reason"] = ClosingReasonCanonicalizer.options(raw_reasons)
-        relation = OTRSTicketConfigItem.objects.filter(
-            ticket_id__in=tickets.values("pk"), is_present_in_source=True,
-            cmdb_link__in=links,
-        )
-        result["provider"] = list(relation.exclude(cmdb_link__operator__name="").exclude(cmdb_link__operator__isnull=True).values_list("cmdb_link__operator__name", flat=True).distinct().order_by("cmdb_link__operator__name"))
-        result["uf"] = list(relation.exclude(cmdb_link__state="").values_list("cmdb_link__state", flat=True).distinct().order_by("cmdb_link__state"))
-        project_values = set()
-        for field in ("business_project", "contracting_client", "legacy_project"):
-            project_values.update(
-                value for value in relation.order_by().exclude(**{f"cmdb_link__{field}": ""})
-                .values_list(f"cmdb_link__{field}", flat=True).distinct() if value
-            )
-        result["project"] = sorted(project_values, key=str.casefold)
+
+        # Query CMDB link dimensions directly from the Data-Scoped links queryset (fast & scoped).
+        providers, ufs, cities, raw_clients, raw_projects = set(), set(), set(), set(), set()
+        for op_name, st, city, cclient, bproj, lproj in (
+            links.order_by()
+            .values_list("operator__name", "state", "city", "contracting_client", "business_project", "legacy_project")
+            .distinct()
+        ):
+            if op_name:
+                providers.add(op_name)
+            if st:
+                ufs.add(st)
+            if city:
+                cities.add(city.strip())
+            if cclient:
+                norm_client = BusinessIdentityRules.client_for_token(cclient) or cclient.strip()
+                if norm_client:
+                    raw_clients.add(norm_client)
+            if bproj:
+                raw_projects.add(bproj)
+            if lproj:
+                raw_projects.add(lproj)
+
+        result["provider"] = sorted(providers, key=str.casefold)
+        result["uf"] = sorted(ufs)
+        # Deduplicate cities accent/case-insensitively, preferring accented spellings (e.g. SÃO PAULO over SAO PAULO).
+        city_by_key = {}
+        for c in cities:
+            key = "".join(ch for ch in unicodedata.normalize("NFKD", c) if not unicodedata.combining(ch)).casefold()
+            prev = city_by_key.get(key)
+            if prev is None or (any(ord(ch) > 127 for ch in c) and not any(ord(ch) > 127 for ch in prev)):
+                city_by_key[key] = c
+        result["city"] = sorted(city_by_key.values(), key=str.casefold)
+        result["client"] = sorted(raw_clients, key=str.casefold)
+
+        # Canonicalize projects so "Banco do Brasil" and "PROJETO BB" never appear separately.
+        canonical_projects = {}
+        for canonical in project_alias_groups(raw_projects):
+            label = display_project_name(canonical)
+            key = project_comparison_key(label)
+            if label and key not in canonical_projects:
+                canonical_projects[key] = label
+        result["project"] = sorted(canonical_projects.values(), key=str.casefold)
         return result
+
+    @classmethod
+    def search_facets(cls, query_text, *, user=None, scope="support", limit=8):
+        """Data-Scope-enforced smart autocomplete across projects, clients, ISPs, UFs, cities, circuits, and tickets."""
+        from django.db.models import Q
+
+        text = str(query_text or "").strip()[:120]
+        if not text:
+            return {"query": "", "suggestions": []}
+
+        def norm(val):
+            folded = unicodedata.normalize("NFKD", str(val or ""))
+            return "".join(c for c in folded if not unicodedata.combining(c)).casefold()
+
+        needle = norm(text)
+        links = LinkQueryService.base(user)
+        all_queues = scope != "support"
+        scoped_tickets = cls._scope_tickets(
+            TicketQueryService.base(user, links=links, all_queues=all_queues).order_by(),
+            scope,
+        )
+
+        suggestions = []
+        seen = set()
+
+        def add(group_key, group_label, filter_key, value, label, subtitle=""):
+            dedup = (filter_key, str(value).casefold())
+            if dedup in seen or len(suggestions) >= limit * 4:
+                return
+            seen.add(dedup)
+            suggestions.append({
+                "group": group_key,
+                "group_label": group_label,
+                "filter_key": filter_key,
+                "value": value,
+                "label": label,
+                "subtitle": subtitle,
+            })
+
+        # 1. Canonical Projects (also match aliases like "BB", "BDN", "CEF", "ECT")
+        raw_projects = set(
+            links.exclude(business_project="").values_list("business_project", flat=True).distinct()
+        ) | set(
+            links.exclude(legacy_project="").values_list("legacy_project", flat=True).distinct()
+        )
+        project_groups = project_alias_groups(raw_projects)
+        proj_hits = []
+        for canonical, variants in project_groups.items():
+            label = display_project_name(canonical)
+            if not label:
+                continue
+            aliases_blob = " ".join((label, canonical, *variants))
+            # Also check reverse alias tokens in PROJECT_ALIASES
+            from aplicativos.integracoes.services.project_names import PROJECT_ALIASES
+            extra_aliases = [k for k, v in PROJECT_ALIASES.items() if project_comparison_key(v) == project_comparison_key(canonical)]
+            search_blob = norm(aliases_blob + " " + " ".join(extra_aliases))
+            if needle in search_blob:
+                starts = norm(label).startswith(needle)
+                proj_hits.append((0 if starts else 1, label.casefold(), label))
+        for _rank, _k, label in sorted(proj_hits)[:limit]:
+            add("project", "Projeto", "project", label, label, "Projeto canônico")
+
+        # 2. Contracting Clients
+        clients = set()
+        for raw_c in links.exclude(contracting_client="").values_list("contracting_client", flat=True).distinct():
+            c_norm = BusinessIdentityRules.client_for_token(raw_c) or raw_c.strip()
+            if c_norm:
+                clients.add(c_norm)
+        for client_name in sorted(clients, key=str.casefold):
+            if needle in norm(client_name):
+                add("client", "Cliente contratante", "client", client_name, client_name, "Cliente contratante")
+
+        # 3. Providers / ISPs
+        providers = links.exclude(operator__isnull=True).exclude(operator__name="").values_list("operator__name", flat=True).distinct()
+        prov_hits = [p for p in providers if needle in norm(p)]
+        prov_hits.sort(key=lambda p: (0 if norm(p).startswith(needle) else 1, p.casefold()))
+        for prov in prov_hits[:limit]:
+            add("provider", "Operadora / ISP", "provider", prov, prov, "Operadora / ISP")
+
+        # 4. States (UF)
+        scoped_ufs = set(links.exclude(state="").values_list("state", flat=True).distinct())
+        for uf in sorted(scoped_ufs):
+            name = STATE_NAMES.get(uf, uf)
+            if needle in norm(uf) or needle in norm(name):
+                add("uf", "Estado (UF)", "uf", uf, f"{name} ({uf})", "Estado")
+
+        # 5. Cities (deduplicated accent/case-insensitively)
+        cities = links.exclude(city="").values_list("city", flat=True).distinct()
+        city_map = {}
+        for c in cities:
+            if not c:
+                continue
+            cs = c.strip()
+            cn = norm(cs)
+            if needle not in cn:
+                continue
+            prev = city_map.get(cn)
+            if prev is None or (any(ord(ch) > 127 for ch in cs) and not any(ord(ch) > 127 for ch in prev)):
+                city_map[cn] = cs
+        city_hits = sorted(city_map.values(), key=lambda c: (0 if norm(c).startswith(needle) else 1, c.casefold()))
+        for city in city_hits[:limit]:
+            add("city", "Cidade", "city", city, city, "Cidade")
+
+        # 6. Circuits / Designations (when query has 3+ chars)
+        if len(text) >= 3:
+            circuit_matches = (
+                links.filter(
+                    Q(designation__icontains=text)
+                    | Q(circuit__icontains=text)
+                    | Q(source_number__icontains=text)
+                    | Q(name__icontains=text)
+                )
+                .select_related("operator")
+                .order_by("designation", "source_number")[:6]
+            )
+            for link in circuit_matches:
+                val = link.designation or link.circuit or link.source_number or link.name
+                if not val:
+                    continue
+                sub_parts = [p for p in (link.operator.name if link.operator_id else "", link.state, link.city) if p]
+                add("circuit", "Circuito / Designação", "circuit", val, val, " · ".join(sub_parts))
+
+        # 7. Ticket Numbers (when query contains 4+ digits)
+        if sum(ch.isdigit() for ch in text) >= 4:
+            ticket_matches = (
+                scoped_tickets.filter(ticket_number__icontains=text)
+                .order_by("-source_created_at")
+                .values_list("ticket_number", "title", "business_status")[:6]
+            )
+            for tnum, title, bstatus in ticket_matches:
+                st_label = cls.STATUS_LABELS.get(normalize_business_status(bstatus), bstatus)
+                add("ticket", "Chamado OTRS", "ticket_number", tnum, f"Ticket #{tnum}", f"{st_label} · {(title or '')[:60]}")
+
+        return {"query": text, "suggestions": suggestions[:20]}
+
+    def day_detail(self, payload, user=None):
+        """Return full daily backlog ledger, movement breakdown, and pertinent tickets for a local date."""
+        from django.db.models import Prefetch, Q
+
+        raw_date = str(payload.get("date") or "").strip()
+        try:
+            target_date = date.fromisoformat(raw_date)
+        except ValueError:
+            raise ValueError("Data diária inválida.") from None
+
+        normalized = self.normalize_query({
+            **payload,
+            "start": target_date.isoformat(),
+            "end": target_date.isoformat(),
+            "include_options": False,
+        })
+        scope = normalized["scope"]
+        filters = normalized["filters"]
+        include_cancelled = normalized["include_cancelled"]
+        include_improcedente = normalized["include_improcedente"]
+
+        allowed_links = LinkQueryService.base(user)
+        all_queues = scope != "support"
+        scoped_tickets = self._scope_tickets(
+            TicketQueryService.base(user, links=allowed_links, all_queues=all_queues).order_by(),
+            scope,
+        )
+        operational_rows = self._apply_filters(scoped_tickets, allowed_links, filters)
+
+        day_start, day_end = _date_boundaries(target_date, target_date)
+        today_local = timezone.localdate()
+
+        created_qs = self.canonical_created_tickets(
+            operational_rows,
+            include_cancelled=include_cancelled,
+            include_improcedente=include_improcedente,
+        ).filter(source_created_at__gte=day_start, source_created_at__lt=day_end)
+        created_count = created_qs.values("pk").distinct().count()
+
+        resolved_qs = operational_rows.filter(
+            business_status_query("business_status", RESOLVED_STATUS),
+        )
+        if not include_improcedente:
+            resolved_qs = resolved_qs.exclude(responsibility_normalized="IMPROCEDENTE")
+        resolved_qs = resolved_qs.annotate(**{
+            OPERATIONAL_RESOLUTION_FIELD: operational_resolution_expression(),
+        }).filter(**{
+            f"{OPERATIONAL_RESOLUTION_FIELD}__gte": day_start,
+            f"{OPERATIONAL_RESOLUTION_FIELD}__lt": day_end,
+        })
+        resolved_count = resolved_qs.values("pk").distinct().count()
+
+        canceled_qs = operational_rows.filter(
+            business_status="CANCELED",
+            canceled_at__gte=day_start,
+            canceled_at__lt=day_end,
+        )
+        canceled_count = canceled_qs.values("pk").distinct().count()
+
+        backlog_info = None
+        ticket_ids_by_role = {}
+        if scope == "support":
+            from .backlog_history import reconstructed_day_detail
+            backlog_info = reconstructed_day_detail(
+                user=user,
+                links=allowed_links,
+                filters=filters,
+                target_date=target_date,
+                apply_filters=self._apply_filters,
+            )
+            ticket_ids_by_role = backlog_info.pop("ticket_ids", {})
+
+        # Collect pertinent tickets for this day (created, resolved, or active in backlog that day).
+        ext_ids = set()
+        for role_ids in ticket_ids_by_role.values():
+            ext_ids.update(role_ids)
+        pertinent_q = Q(pk__in=created_qs.values("pk")) | Q(pk__in=resolved_qs.values("pk"))
+        if ext_ids:
+            pertinent_q |= Q(external_id__in=ext_ids)
+
+        pertinent_qs = operational_rows.filter(pertinent_q).distinct().order_by("-source_created_at", "-pk")
+        total_pertinent = pertinent_qs.count()
+        page, page_size = self._ticket_pagination(payload)
+        page_count = max(1, (total_pertinent + page_size - 1) // page_size)
+        page = min(page, page_count)
+
+        relation_qs = OTRSTicketConfigItem.objects.filter(is_present_in_source=True)
+        if user is not None and not getattr(user, "is_superuser", False):
+            relation_qs = relation_qs.filter(cmdb_link__in=allowed_links)
+        else:
+            relation_qs = relation_qs.filter(Q(cmdb_link__in=allowed_links) | Q(cmdb_link__isnull=True))
+        relation_qs = relation_qs.select_related("cmdb_link__operator").order_by("pk")
+        prefetch = Prefetch("config_items", queryset=relation_qs, to_attr="_cockpit_relations")
+        slice_qs = pertinent_qs.prefetch_related(prefetch)[(page - 1) * page_size:page * page_size]
+
+        role_labels = {
+            "initial": "No backlog inicial",
+            "entry_new": "Novo no dia",
+            "entry_reopened": "Reaberto",
+            "entry_transfer_in": "Transf. entrada",
+            "exit_resolved": "Resolvido",
+            "exit_canceled": "Cancelado",
+            "exit_transfer_out": "Transf. saída",
+            "exit_scheduled": "Agendado",
+            "final": "No backlog final",
+        }
+        tickets_json = []
+        for ticket in slice_qs:
+            presented = self._present_ticket(
+                ticket, "tickets", filters, target_date, target_date, timezone, ticket_day=target_date.isoformat(),
+            )
+            roles = [label for role_key, label in role_labels.items() if ticket.external_id in ticket_ids_by_role.get(role_key, ())]
+            presented["day_roles"] = roles
+            tickets_json.append(presented)
+
+        day_status = (
+            backlog_info["status"]
+            if backlog_info is not None
+            else ("future" if target_date > today_local else "today" if target_date == today_local else "normal")
+        )
+        return {
+            "date": target_date.isoformat(),
+            "date_label": target_date.strftime("%d/%m/%Y"),
+            "status": day_status,
+            "is_partial": bool(backlog_info["is_partial"]) if backlog_info else (target_date == today_local),
+            "covered": bool(backlog_info["covered"]) if backlog_info else (target_date <= today_local),
+            "volume": {
+                "created": created_count,
+                "resolved": resolved_count,
+                "canceled": canceled_count,
+            },
+            "ledger": backlog_info.get("ledger") if backlog_info else None,
+            "through_label": backlog_info.get("through_label") if backlog_info else None,
+            "earliest_label": backlog_info.get("earliest_label") if backlog_info else None,
+            "tickets": tickets_json,
+            "ticket_total": total_pertinent,
+            "ticket_page": page,
+            "ticket_page_size": page_size,
+            "ticket_pages": page_count,
+        }
 
     @classmethod
     def _source_state_label(cls, value, business_status=None):
