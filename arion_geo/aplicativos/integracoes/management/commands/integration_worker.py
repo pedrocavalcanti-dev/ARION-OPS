@@ -33,6 +33,7 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true", help="Avalia os jobs uma vez e encerra.")
         parser.add_argument("--interval", type=int, default=5, help="Intervalo de verificação em segundos.")
         parser.add_argument("--geo-only", action="store_true", help="Executa apenas a fila GEO, sem sincronizar OTRS/CMDB ou outros módulos.")
+        parser.add_argument("--claro-pbroker-only", action="store_true", help="Executa apenas o ciclo Claro PBroker de forma isolada.")
         parser.add_argument("--max-cycles", type=int, default=0, help="Encerra graciosamente após N ciclos; zero mantém execução contínua.")
 
     def handle(self, *args, **options):
@@ -55,11 +56,15 @@ class Command(BaseCommand):
                 if not worker.heartbeat():
                     self.stderr.write(self.style.ERROR("Worker lease lost; stopping to avoid duplicate scheduling."))
                     break
-                if not options.get("geo_only"):
-                    self._schedule_once(timezone.now())
-                    self._backlog_history(timezone.now())
-                    self._cancellation_intake()
-                self._geo_intelligence()
+                if options.get("claro_pbroker_only"):
+                    self._claro_pbroker(timezone.now())
+                else:
+                    if not options.get("geo_only"):
+                        self._schedule_once(timezone.now())
+                        self._backlog_history(timezone.now())
+                        self._cancellation_intake()
+                        self._claro_pbroker(timezone.now())
+                    self._geo_intelligence()
                 cycles+=1
                 if options["once"] or (options.get("max_cycles",0)>0 and cycles>=options["max_cycles"]):
                     break
@@ -77,6 +82,20 @@ class Command(BaseCommand):
             scheduler_tick()
         except Exception as exc:
             self.stderr.write(self.style.WARNING("[GEO] " + self._safe_error_summary(exc)))
+
+    def _claro_pbroker(self, now):
+        from aplicativos.claro_pbroker.services.worker_service import worker_tick
+        try:
+            outcome = worker_tick(now=now)
+            if outcome and not outcome.get("skipped") and not outcome.get("failed"):
+                self.stdout.write(self.style.SUCCESS(
+                    f"[CLARO PBROKER] novas={outcome.get('collected_created', 0)} "
+                    f"emails={outcome.get('emails_sent', 0)} "
+                    f"otrs={outcome.get('otrs_located', 0)} "
+                    f"registradas={outcome.get('claro_registered', 0)}"
+                ))
+        except Exception as exc:
+            self.stderr.write(self.style.WARNING("[CLARO PBROKER] " + self._safe_error_summary(exc)))
 
     def _schedule_once(self, now):
         cmdb_state, _ = IntegrationSyncState.objects.get_or_create(key="cmdb")

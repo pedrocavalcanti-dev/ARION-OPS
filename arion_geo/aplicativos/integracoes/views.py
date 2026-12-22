@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 INTEGRATION_DEFAULTS = {
     Integration.Key.CMDB: {"name": "CMDB ServiceUp", "kind": "API REST · GenericInterface"},
     Integration.Key.OTRS: {"name": "OTRS MySQL", "kind": "MySQL · somente leitura"},
+    Integration.Key.CLARO_PBROKER: {"name": "Claro PBroker", "kind": "Portal externo · automação"},
 }
 
 
@@ -338,7 +339,9 @@ def home(request):
         mapbox_api=_api_card(ExternalAPIIntegration.Provider.MAPBOX),
     )
     from .services.geo_operations import geo_operational_context
+    from aplicativos.claro_pbroker.integration_views import claro_pbroker_card_summary
     context.update(geo_operational_context())
+    context["claro_pbroker"] = claro_pbroker_card_summary(request.user)
     return render(request, "integracoes/home.html", context)
 
 

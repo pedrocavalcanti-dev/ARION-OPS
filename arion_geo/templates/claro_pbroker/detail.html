@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}REC {{ rec.rec_id }} · Claro PBroker · ARION OPS{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/claro_pbroker/pbroker.css' %}">{% endblock %}
+{% block content %}
+<section class="pbroker-page">
+  <header class="pbroker-header">
+    <div>
+      <p class="pbroker-eyebrow"><a class="pbroker-link" href="{% url 'claro_pbroker:index' %}">← Painel Claro PBroker</a> · DETALHAMENTO</p>
+      <h1>REC <span class="pbroker-mono">{{ rec.rec_id }}</span></h1>
+      <p class="pbroker-subtitle">{{ rec.canonical_project }} · Cliente Claro: {{ rec.client_raw|default:"Não informado" }} · <span class="pbroker-state pbroker-state--{{ rec.state }}"><i></i>{{ rec.get_state_display }}</span></p>
+    </div>
+    <div class="pbroker-header-actions">
+      {% if can_operate %}
+      <form method="post" action="{% url 'claro_pbroker:assign-owner' rec.rec_id %}" style="margin:0;">{% csrf_token %}
+        <button class="pbroker-btn" type="submit">Assumir responsabilidade</button>
+      </form>
+      {% endif %}
+      {% if can_view_integrations %}
+      <a class="pbroker-btn" href="{% url 'configuracoes:integracoes:claro-pbroker' %}">Integração Claro PBroker</a>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if rec.is_simulated %}
+  <div class="pbroker-alert"><strong>Registro fictício de simulação / homologação visual:</strong> isolado de registros reais e permanentemente bloqueado contra envios SMTP reais ou submissões reais ao Portal Claro.</div>
+  {% endif %}
+  {% if rec.is_historical_import %}
+  <div class="pbroker-alert">Registro histórico importado do sistema legado ARION Broker. Não entra automaticamente na fila de execução do Worker.</div>
+  {% endif %}
+  {% if rec.last_error %}
+  <div class="pbroker-alert pbroker-alert--danger"><strong>Último diagnóstico ({{ rec.last_error_code|default:"erro" }}):</strong> {{ rec.last_error }}</div>
+  {% endif %}
+
+  <div class="pbroker-detail-grid">
+    <div>
+      <section class="pbroker-panel">
+        <h2>Dados provenientes do Portal Claro</h2>
+        <dl class="pbroker-dl">
+          <div><dt>REC / Numeração de recuperação</dt><dd class="pbroker-mono">{{ rec.rec_id }} / {{ rec.recovery_number }}</dd></div>
+          <div><dt>Cliente (origem Claro)</dt><dd>{{ rec.client_raw|default:"—" }}</dd></div>
+          <div><dt>Projeto canônico ARION OPS</dt><dd><strong>{{ rec.canonical_project }}</strong> ({{ rec.project_code }})</dd></div>
+          <div><dt>Operadora</dt><dd>{{ rec.operator_name }}</dd></div>
+          <div><dt>Designação Claro</dt><dd class="pbroker-mono">{{ rec.claro_designation|default:"—" }}</dd></div>
+          <div><dt>BL / Designação Operadora</dt><dd class="pbroker-mono">{{ rec.operator_designation|default:"—" }}</dd></div>
+          <div><dt>Status interface / equipamento</dt><dd>{{ rec.interface_status|default:"—" }} / {{ rec.equipment_status|default:"—" }}</dd></div>
+          <div><dt>Abertura no Portal Claro</dt><dd>{% if rec.portal_opened_at %}{{ rec.portal_opened_at|date:"d/m/Y H:i:s" }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Registro na Operadora (Claro)</dt><dd>{% if rec.operator_registered_at %}{{ rec.operator_registered_at|date:"d/m/Y H:i:s" }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Chamado registrado na Claro</dt><dd class="pbroker-mono">{{ rec.operator_ticket_external|default:"Não registrado" }}</dd></div>
+        </dl>
+        <div class="pbroker-symptom">{{ rec.symptom|default:"Sintoma não informado." }}</div>
+      </section>
+
+      <section class="pbroker-panel">
+        <h2>Estado interno, OTRS e Registro Claro</h2>
+        <dl class="pbroker-dl">
+          <div><dt>Estado operacional</dt><dd>{{ rec.get_state_display }}</dd></div>
+          <div><dt>Responsável</dt><dd>{% if rec.owner %}{{ rec.owner.get_full_name|default:rec.owner.get_username }}{% else %}Não atribuído{% endif %}</dd></div>
+          <div><dt>Ticket OTRS localizado</dt><dd class="pbroker-mono">{{ rec.otrs_ticket_number|default:"Pendente" }}{% if rec.otrs_queue_name %} · {{ rec.otrs_queue_name }}{% endif %}</dd></div>
+          <div><dt>Tentativas / Próxima tentativa</dt><dd>{{ rec.attempts }} {% if rec.next_attempt_at %}· {{ rec.next_attempt_at|date:"d/m/Y H:i" }}{% endif %}</dd></div>
+          <div><dt>Coletada em</dt><dd>{{ rec.collected_at|date:"d/m/Y H:i:s" }} ({{ rec.get_origin_collect_display }})</dd></div>
+          <div><dt>E-mail enviado em</dt><dd>{% if rec.email_sent_at %}{{ rec.email_sent_at|date:"d/m/Y H:i:s" }} · {{ rec.sent_by_label|default:"—" }}{% else %}Não enviado{% endif %}</dd></div>
+          <div><dt>Localizado OTRS em</dt><dd>{% if rec.otrs_located_at %}{{ rec.otrs_located_at|date:"d/m/Y H:i:s" }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Confirmado na Claro em</dt><dd>{% if rec.registered_at %}{{ rec.registered_at|date:"d/m/Y H:i:s" }}{% else %}—{% endif %}</dd></div>
+        </dl>
+
+        {% if rec.otrs_candidates %}
+        <div style="margin-top:16px;">
+          <h3 style="font-size:13px;margin:0 0 8px;">Candidatos OTRS localizados (consulta somente leitura)</h3>
+          <div class="pbroker-table-wrap">
+            <table class="pbroker-table" style="min-width:520px;">
+              <thead><tr><th>Ticket#</th><th>Título</th><th>Fila</th><th>Estado</th><th>Abertura</th></tr></thead>
+              <tbody>
+                {% for cand in rec.otrs_candidates %}
+                <tr>
+                  <td class="pbroker-mono"><strong>{{ cand.ticket_number }}</strong></td>
+                  <td>{{ cand.title|default:"—" }}</td>
+                  <td>{{ cand.queue_name|default:"—" }}</td>
+                  <td>{{ cand.state_name|default:"—" }}</td>
+                  <td>{{ cand.created_at|default:"—" }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="pbroker-panel">
+        <h2>Pré-visualização do e-mail de tratativa</h2>
+        <p class="pbroker-muted" style="margin:0 0 8px;">Assunto: <strong class="pbroker-mono">{{ email_preview.subject }}</strong></p>
+        <p class="pbroker-muted" style="margin:0 0 12px;">
+          Para: {% if recipients_to %}<strong>{{ recipients_to|join:", " }}</strong>{% else %}<em>{{ recipient_error|default:"Não configurado" }}</em>{% endif %}
+          {% if recipients_cc %} · CC: <strong>{{ recipients_cc|join:", " }}</strong>{% endif %}
+        </p>
+        <iframe class="pbroker-email-preview" title="Pré-visualização do e-mail de tratativa" sandbox="" srcdoc="{{ email_preview.html_body }}"></iframe>
+      </section>
+
+      <section class="pbroker-panel">
+        <h2>Histórico de disparos de e-mail</h2>
+        {% if dispatches %}
+        <div class="pbroker-table-wrap">
+          <table class="pbroker-table" style="min-width:520px;">
+            <thead><tr><th>Data</th><th>Operação</th><th>Provedor</th><th>Status</th><th>Diagnóstico</th></tr></thead>
+            <tbody>
+              {% for d in dispatches %}
+              <tr>
+                <td>{{ d.created_at|date:"d/m/Y H:i:s" }}</td>
+                <td class="pbroker-mono">{{ d.operation_id }}</td>
+                <td>{{ d.get_provider_mode_display }}</td>
+                <td>{{ d.get_status_display }}</td>
+                <td>{{ d.error_message|default:"—" }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <p class="pbroker-muted">Nenhum disparo registrado para esta REC.</p>
+        {% endif %}
+      </section>
+    </div>
+
+    <aside>
+      {% if can_operate and not rec.is_terminal %}
+      <section class="pbroker-panel">
+        <h2>Ações operacionais</h2>
+
+        {% if not rec.email_sent_at and not rec.has_external_ticket and not rec.is_historical_import %}
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:approve-send' rec.rec_id %}">{% csrf_token %}
+          <strong style="font-size:13px;">Aprovar e enviar solicitação de tratativa</strong>
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;">
+            <input type="checkbox" name="confirm_send" value="yes" required>
+            <span>Confirmo os dados da REC e o disparo de e-mail ({% if cfg.simulation_mode %}modo simulação ativo{% else %}modo real{% endif %}).</span>
+          </label>
+          <button class="pbroker-btn pbroker-btn--primary" type="submit">Aprovar e enviar solicitação</button>
+        </form>
+        {% endif %}
+
+        {% if rec.has_otrs_ticket and not rec.is_historical_import and rec.state != "REGISTERED" %}
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:approve-register' rec.rec_id %}">{% csrf_token %}
+          <strong style="font-size:13px;">Aprovar e registrar Ticket OTRS na Claro</strong>
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;">
+            <input type="checkbox" name="confirm_register" value="yes" required>
+            <span>Confirmo o vínculo do Ticket <strong class="pbroker-mono">{{ rec.otrs_ticket_number }}</strong> para registro na Claro ({% if cfg.simulation_mode %}modo simulação{% else %}modo real{% endif %}).</span>
+          </label>
+          <button class="pbroker-btn pbroker-btn--primary" type="submit">Aprovar registro na Claro</button>
+        </form>
+        {% endif %}
+
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:classify' rec.rec_id %}">{% csrf_token %}
+          <strong style="font-size:13px;">Classificar projeto</strong>
+          <div class="pbroker-field">
+            <label for="id_project_code">Projeto canônico</label>
+            {{ classify_form.project_code }}
+          </div>
+          <div class="pbroker-field">
+            <label for="id_justification">Observação (opcional)</label>
+            {{ classify_form.justification }}
+          </div>
+          <button class="pbroker-btn" type="submit">Salvar classificação</button>
+        </form>
+
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:set-ticket' rec.rec_id %}">{% csrf_token %}
+          <strong style="font-size:13px;">Informar / reconciliar Ticket# OTRS</strong>
+          <div class="pbroker-field">
+            <label for="id_ticket_number">Ticket# OTRS</label>
+            {{ ticket_form.ticket_number }}
+          </div>
+          <div class="pbroker-field">
+            <label for="id_ticket_just">Justificativa</label>
+            <input id="id_ticket_just" type="text" name="justification" placeholder="Ex.: reconciliado manualmente no OTRS">
+          </div>
+          <button class="pbroker-btn" type="submit">Vincular Ticket OTRS</button>
+        </form>
+
+        {% if not rec.is_historical_import %}
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:reprocess' rec.rec_id %}">{% csrf_token %}
+          <strong style="font-size:13px;">Reprocessamento controlado</strong>
+          <p class="pbroker-muted" style="margin:0;">Enfileira esta REC para reavaliação assíncrona pelo Worker sem bloquear a interface.</p>
+          <button class="pbroker-btn" type="submit">Solicitar reprocessamento</button>
+        </form>
+        {% endif %}
+      </section>
+      {% endif %}
+
+      {% if can_discard and rec.state != "REGISTERED" and rec.state != "DISCARDED" %}
+      <section class="pbroker-panel">
+        <h2>Cancelamento / Descarte auditado</h2>
+        <p class="pbroker-muted" style="margin:0 0 10px;">O registro nunca é excluído fisicamente; permanece preservado para auditoria e prevenção de recoleta.</p>
+        <form class="pbroker-action-form" method="post" action="{% url 'claro_pbroker:discard' rec.rec_id %}">{% csrf_token %}
+          <div class="pbroker-field">
+            <label for="id_reason">Justificativa obrigatória</label>
+            {{ discard_form.reason }}
+          </div>
+          <button class="pbroker-btn pbroker-btn--danger" type="submit">Cancelar / Descartar REC</button>
+        </form>
+      </section>
+      {% endif %}
+
+      <section class="pbroker-panel">
+        <h2>Histórico operacional e auditoria</h2>
+        {% if events %}
+        <ul class="pbroker-timeline">
+          {% for ev in events %}
+          <li>
+            <strong>{{ ev.action }}</strong>
+            {% if ev.previous_state or ev.new_state %}
+            <span class="pbroker-muted"> · {{ ev.previous_state|default:"—" }} → {{ ev.new_state|default:"—" }}</span>
+            {% endif %}
+            <div class="pbroker-muted">{{ ev.created_at|date:"d/m/Y H:i:s" }} · {{ ev.actor_label|default:"sistema" }}</div>
+            {% if ev.justification %}<div style="margin-top:4px;">{{ ev.justification }}</div>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="pbroker-muted">Sem eventos registrados.</p>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+</section>
+{% endblock %}

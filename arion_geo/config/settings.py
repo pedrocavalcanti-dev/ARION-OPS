@@ -289,6 +289,7 @@ INSTALLED_APPS = [
     "aplicativos.relatorios.apps.RelatoriosConfig",
     "aplicativos.qualidade.apps.QualidadeConfig",
     "aplicativos.cancelamentos.apps.CancelamentosConfig",
+    "aplicativos.claro_pbroker.apps.ClaroPBrokerConfig",
 ]
 
 

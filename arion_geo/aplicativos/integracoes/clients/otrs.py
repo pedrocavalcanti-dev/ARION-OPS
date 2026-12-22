@@ -268,6 +268,72 @@ class OTRSReadOnlyClient:
                     raise self._mapped_error(exc, redact_values=(self.password, self.username)) from None
         return [dict(row) if isinstance(row, dict) else row for row in rows]
 
+    def find_pbroker_tickets(self, *, rec_id, since, until, limit=25):
+        """Bounded read-only OTRS lookup for Claro PBroker solicitation tickets.
+
+        Inspects ticket metadata and first-article MIME fields transiently to
+        correlate REC identifiers within an explicit time window. Never writes
+        to OTRS and never persists article bodies.
+        """
+        rec_clean = str(rec_id or "").strip()
+        if not rec_clean or len(rec_clean) > 40 or not re.fullmatch(r"[A-Za-z0-9._-]+", rec_clean):
+            raise OTRSDatabaseError()
+        if since is None or until is None:
+            raise OTRSDatabaseError()
+        limit = max(1, min(int(limit), 50))
+        columns = self.get_all_columns()
+        schema = {}
+        for row in columns:
+            table = str(self._row_value(row, "TABLE_NAME") or "").casefold()
+            column = str(self._row_value(row, "COLUMN_NAME") or "")
+            if table and column:
+                schema.setdefault(table, set()).add(column.casefold())
+        required = {
+            "queue": {"id", "name"},
+            "ticket": {"id", "tn", "title", "queue_id", "ticket_state_id", "create_time"},
+            "ticket_state": {"id", "name"},
+            "article": {"id", "ticket_id"},
+            "article_data_mime": {"article_id", "a_body"},
+        }
+        if any(not names.issubset(schema.get(table, set())) for table, names in required.items()):
+            raise OTRSDatabaseError()
+
+        mime_cols = schema.get("article_data_mime", set())
+        subject_expr = "m.a_subject" if "a_subject" in mime_cols else "''"
+        from_expr = "m.a_from" if "a_from" in mime_cols else "''"
+        pattern = f"%{rec_clean}%"
+        where_parts = ["t.title LIKE %s", "m.a_body LIKE %s"]
+        params = [since, until, pattern, pattern]
+        if "a_subject" in mime_cols:
+            where_parts.append("m.a_subject LIKE %s")
+            params.append(pattern)
+        params.append(limit)
+        sql = (
+            "SELECT t.id AS ticket_id, t.tn AS ticket_number, t.title AS title, "
+            "t.queue_id AS queue_id, q.name AS queue_name, "
+            "t.ticket_state_id AS state_id, ts.name AS state_name, "
+            "t.create_time AS create_time, a.id AS article_id, "
+            f"{subject_expr} AS article_subject, {from_expr} AS article_from, "
+            "m.a_body AS article_body "
+            "FROM ticket t "
+            "INNER JOIN queue q ON q.id = t.queue_id "
+            "INNER JOIN ticket_state ts ON ts.id = t.ticket_state_id "
+            "INNER JOIN article a ON a.ticket_id = t.id "
+            "INNER JOIN article_data_mime m ON m.article_id = a.id "
+            "WHERE t.create_time >= %s AND t.create_time <= %s "
+            f"AND ({' OR '.join(where_parts)}) "
+            "ORDER BY t.create_time ASC, a.id ASC LIMIT %s"
+        )
+        self.select_queries_count += 1
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                try:
+                    cursor.execute(sql, tuple(params))
+                    rows = cursor.fetchall()
+                except Exception as exc:
+                    raise self._mapped_error(exc, redact_values=(self.password, self.username)) from None
+        return [dict(row) if isinstance(row, dict) else row for row in rows]
+
     def fetch_quality_ticket_states(self, ticket_ids, *, queue_names, limit=200):
         """Refresh metadata for already linked tickets, without reading articles."""
         ids = tuple(dict.fromkeys(int(value) for value in ticket_ids if int(value) > 0))

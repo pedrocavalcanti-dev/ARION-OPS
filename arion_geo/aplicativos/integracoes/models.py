@@ -7,6 +7,7 @@ class Integration(models.Model):
     class Key(models.TextChoices):
         CMDB = "cmdb", "CMDB ServiceUp"
         OTRS = "otrs", "OTRS MySQL"
+        CLARO_PBROKER = "claro_pbroker", "Claro PBroker"
 
     class Status(models.TextChoices):
         NOT_CONFIGURED = "not_configured", "Não configurado"
@@ -65,6 +66,9 @@ class IntegrationRun(models.Model):
         OTRS_FULL_SYNC = "OTRS_FULL_SYNC", "Reconciliação completa OTRS"
         OTRS_RELATION_SYNC = "OTRS_RELATION_SYNC", "Relações OTRS"
         RECONCILE = "RECONCILE", "Reconciliação"
+        CLARO_COLLECT = "CLARO_COLLECT", "Coleta Claro PBroker"
+        CLARO_REGISTER = "CLARO_REGISTER", "Registro Claro PBroker"
+        CLARO_CYCLE = "CLARO_CYCLE", "Ciclo Claro PBroker"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pendente"

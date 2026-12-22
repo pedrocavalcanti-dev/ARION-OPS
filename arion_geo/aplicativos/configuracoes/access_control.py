@@ -34,13 +34,15 @@ REPORTS_PERMISSIONS = ("view_reports", "edit_treatments", "override_treatments",
 # Exposed for explicit administration only: no existing group gains these grants.
 from aplicativos.cancelamentos.models import PERMISSIONS as CANCELLATION_PERMISSION_CATALOG
 CANCELLATION_PERMISSIONS = tuple(code for code, _label in CANCELLATION_PERMISSION_CATALOG)
+from aplicativos.claro_pbroker.models import PERMISSIONS as CLARO_PBROKER_PERMISSION_CATALOG
+CLARO_PBROKER_PERMISSIONS = tuple(code for code, _label in CLARO_PBROKER_PERMISSION_CATALOG)
 
 ROLE_PERMISSIONS = {
-GROUP_SYSTEM_ADMIN: ALL_ACCESS_PERMISSIONS + REPORTS_PERMISSIONS + ("delete_qualityorder",),
-GROUP_EXECUTIVE: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_reports"),
-GROUP_MANAGER: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "manage_operational_identity", "view_ari", "view_quality", "manage_quality_orders", "manage_quality_contacts", "view_reports", "edit_treatments", "override_treatments", "finalize_treatments", "export_treatments", "delete_penaltycompetence"),
-GROUP_ANALYST: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "view_ari", "view_quality"),
-GROUP_AUDITOR: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_audit_log"),
+GROUP_SYSTEM_ADMIN: ALL_ACCESS_PERMISSIONS + REPORTS_PERMISSIONS + CLARO_PBROKER_PERMISSIONS + ("delete_qualityorder",),
+GROUP_EXECUTIVE: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_reports", "view_pbroker_recs"),
+GROUP_MANAGER: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "manage_operational_identity", "view_ari", "view_quality", "manage_quality_orders", "manage_quality_contacts", "view_reports", "edit_treatments", "override_treatments", "finalize_treatments", "export_treatments", "delete_penaltycompetence", "view_pbroker_recs", "operate_pbroker_recs", "discard_pbroker_recs", "manage_pbroker_config"),
+GROUP_ANALYST: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "view_ari", "view_quality", "view_pbroker_recs", "operate_pbroker_recs"),
+GROUP_AUDITOR: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_audit_log", "view_pbroker_recs"),
 }
 
 PERMISSION_LABELS = {
@@ -87,6 +89,7 @@ PERMISSION_LABELS = {
     "delete_qualityorder": ("Qualidade", "Excluir Ordens de Qualidade"),
 }
 PERMISSION_LABELS.update({code: ("Cancelamentos", label) for code, label in CANCELLATION_PERMISSION_CATALOG})
+PERMISSION_LABELS.update({code: ("Claro PBroker", label) for code, label in CLARO_PBROKER_PERMISSION_CATALOG})
 
 
 def managed_permissions(using="default"):
@@ -99,12 +102,15 @@ def managed_permissions(using="default"):
     quality_contact_content_type = ContentType.objects.db_manager(using).get_for_model(quality_contact_model)
     cancellation_model = GroupDataScope._meta.apps.get_model("cancelamentos", "CancellationProcess")
     cancellation_content_type = ContentType.objects.db_manager(using).get_for_model(cancellation_model)
+    pbroker_model = GroupDataScope._meta.apps.get_model("claro_pbroker", "ClaroPBrokerRecord")
+    pbroker_content_type = ContentType.objects.db_manager(using).get_for_model(pbroker_model)
     return Permission.objects.using(using).filter(
         models.Q(content_type=content_type, codename__in=ALL_ACCESS_PERMISSIONS)
         | models.Q(content_type=report_content_type, codename__in=REPORTS_PERMISSIONS)
         | models.Q(content_type=quality_content_type, codename__in=("view_quality", "manage_quality_orders", "delete_qualityorder"))
         | models.Q(content_type=quality_contact_content_type, codename="manage_quality_contacts")
         | models.Q(content_type=cancellation_content_type, codename__in=CANCELLATION_PERMISSIONS)
+        | models.Q(content_type=pbroker_content_type, codename__in=CLARO_PBROKER_PERMISSIONS)
     )
 
 
@@ -117,6 +123,7 @@ def bootstrap_access(*, using="default"):
     quality_app_config = GroupDataScope._meta.apps.get_app_config("qualidade")
     create_permissions(quality_app_config, verbosity=0, interactive=False, using=using)
     create_permissions(GroupDataScope._meta.apps.get_app_config("cancelamentos"), verbosity=0, interactive=False, using=using)
+    create_permissions(GroupDataScope._meta.apps.get_app_config("claro_pbroker"), verbosity=0, interactive=False, using=using)
     available = {permission.codename: permission for permission in managed_permissions(using)}
     for name, codenames in ROLE_PERMISSIONS.items():
         group, created = Group.objects.using(using).get_or_create(name=name)

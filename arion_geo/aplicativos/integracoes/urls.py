@@ -2,6 +2,7 @@ from django.urls import path
 
 from . import views
 from . import geo_views
+from aplicativos.claro_pbroker import integration_views as claro_pbroker_views
 
 app_name = "integracoes"
 
@@ -32,6 +33,13 @@ urlpatterns = [
     path("apis/mapbox/salvar/", views.mapbox_save, name="mapbox-save"),
     path("apis/mapbox/testar/", views.mapbox_test, name="mapbox-test"),
     path("apis/mapbox/revogar/", views.mapbox_revoke, name="mapbox-revoke"),
+    path("claro-pbroker/", claro_pbroker_views.claro_pbroker_detail, name="claro-pbroker"),
+    path("claro-pbroker/salvar/", claro_pbroker_views.claro_pbroker_save, name="claro-pbroker-save"),
+    path("claro-pbroker/destinatarios/", claro_pbroker_views.claro_pbroker_save_recipient, name="claro-pbroker-recipient"),
+    path("claro-pbroker/testar/", claro_pbroker_views.claro_pbroker_test, name="claro-pbroker-test"),
+    path("claro-pbroker/pausar/", claro_pbroker_views.claro_pbroker_toggle_pause, name="claro-pbroker-pause"),
+    path("claro-pbroker/enfileirar/", claro_pbroker_views.claro_pbroker_enqueue, name="claro-pbroker-enqueue"),
+    path("claro-pbroker/remover-credenciais/", claro_pbroker_views.claro_pbroker_remove_credentials, name="claro-pbroker-remove-credentials"),
     path("runs/", views.run_history, name="runs"),
     path("runs/<int:pk>/", views.run_detail, name="run-detail"),
     path("<str:key>/salvar/", views.save_configuration, name="save-config"),

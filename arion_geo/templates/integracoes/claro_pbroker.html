@@ -1,0 +1,292 @@
+{% extends "integracoes/base_integracoes.html" %}
+{% load static %}
+{% block title %}Claro PBroker · Integrações · ARION OPS{% endblock %}
+{% block integration_title %}Claro PBroker{% endblock %}
+{% block integration_description %}Portal externo · automação de coleta de RECs, solicitação de tratativa, localização OTRS RO e registro controlado.{% endblock %}
+{% block integration_content %}
+<div class="integration-detail-top">
+  <a class="integration-back" href="{% url 'configuracoes:integrations' %}">← Todas as integrações</a>
+  <span class="integration-status integration-status--{{ integration.status }}"><i></i>{{ pbroker.availability_label }} · {{ pbroker.op_state_label }}</span>
+</div>
+{% if env_notice %}<p class="integration-inline-warning" role="status">{{ env_notice }}</p>{% endif %}
+{% if cfg.paused %}<p class="integration-inline-warning" role="status">Novas execuções do Claro PBroker estão interrompidas. Os demais serviços do ARION OPS continuam operando normalmente.</p>{% endif %}
+
+<nav class="integration-tabs" aria-label="Seções da integração Claro PBroker">
+  <a href="?tab=overview"{% if active_tab == "overview" %} aria-current="page"{% endif %}>Visão geral</a>
+  {% if can_manage %}<a href="?tab=configuration"{% if active_tab == "configuration" %} aria-current="page"{% endif %}>Configuração</a>{% endif %}
+  <a href="?tab=diagnostics"{% if active_tab == "diagnostics" %} aria-current="page"{% endif %}>Diagnóstico</a>
+  <a href="?tab=operation"{% if active_tab == "operation" %} aria-current="page"{% endif %}>Operação</a>
+  {% if can_view_recs %}<a href="{% url 'claro_pbroker:index' %}">Painel operacional de RECs →</a>{% endif %}
+</nav>
+
+{% if active_tab == "configuration" and can_manage %}
+<section class="settings-section integration-section">
+  <div class="settings-section-heading">
+    <div>
+      <h2>Configuração Claro PBroker</h2>
+      <p>Credenciais protegidas via cofre do sistema operacional. Operações externas reais exigem autorização explícita.</p>
+    </div>
+  </div>
+  <form class="integration-form" method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-save' %}">{% csrf_token %}
+    {% if form.non_field_errors %}<div class="form-errors">{{ form.non_field_errors }}</div>{% endif %}
+    {% for field in form %}
+      {% if field.name != "password" %}
+      <div class="integration-field">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        <div class="integration-control{% if field.field.widget.input_type == 'checkbox' %} integration-control--checkbox{% endif %}">
+          {{ field }}
+          {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+          {{ field.errors }}
+        </div>
+      </div>
+      {% endif %}
+    {% endfor %}
+    <div class="integration-field integration-credential-field">
+      <label for="{{ form.password.id_for_label }}">Senha do Portal Claro</label>
+      <div class="integration-control">
+        {% if integration.credentials_configured %}
+        <details class="integration-credential-editor"{% if form.password.errors %} open{% endif %}>
+          <summary>Alterar credenciais protegidas</summary>
+          <div>{{ form.password }}<small>Vazio mantém a senha atual protegida. Segredos nunca são exibidos.</small></div>
+        </details>
+        {% else %}
+        {{ form.password }}<small>A senha será criptografada antes de persistir e nunca será exibida novamente.</small>
+        {% endif %}
+        {{ form.password.errors }}
+      </div>
+    </div>
+    <div class="integration-warning-box">
+      <strong>SMTP dedicado:</strong> se utilizar SMTP dedicado, defina a senha apenas na variável de ambiente <code>CLARO_PBROKER_SMTP_PASSWORD</code> (status atual: {% if smtp_password_configured %}Configurado{% else %}Não configurado{% endif %}).
+    </div>
+    <div class="integration-form-actions"><button class="settings-button" type="submit">Salvar configuração</button></div>
+  </form>
+
+  {% if integration.credentials_configured or integration.username %}
+  <div class="integration-credential-actions">
+    <span>Credenciais do Portal Claro armazenadas de forma protegida.</span>
+    <button class="integration-button integration-button--danger" type="button" data-dialog-open="pbroker-remove-creds">Remover credenciais</button>
+  </div>
+  {% endif %}
+</section>
+
+<section class="settings-section integration-section">
+  <div class="settings-section-heading">
+    <div>
+      <h2>Destinatários de e-mail por projeto</h2>
+      <p>Caixas monitoradas pelo OTRS para abertura de chamado por projeto. Nenhum destinatário pessoal é usado como fallback.</p>
+    </div>
+  </div>
+  <div class="integration-table-wrap">
+    <table class="integration-table">
+      <thead>
+        <tr>
+          <th>Projeto</th>
+          <th>Destinatários (Para)</th>
+          <th>Cópia (CC)</th>
+          <th>Ativo</th>
+          <th>Auto-envio</th>
+          <th>Ação</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in email_configs %}
+        <tr>
+          <td><strong>{{ item.canonical_project }}</strong><br><small>{{ item.project_code }}</small></td>
+          <td colspan="5">
+            <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-recipient' %}" style="display:grid;grid-template-columns:1.5fr 1fr auto auto auto;gap:8px;align-items:center;">{% csrf_token %}
+              <input type="hidden" name="project_code" value="{{ item.project_code }}">
+              <input type="text" name="recipients" value="{{ item.recipients }}" placeholder="fila-projeto@empresa.com.br" aria-label="Destinatários {{ item.canonical_project }}">
+              <input type="text" name="cc" value="{{ item.cc }}" placeholder="CC opcional" aria-label="CC {{ item.canonical_project }}">
+              <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="active"{% if item.active %} checked{% endif %}> Ativo</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="auto_send_enabled"{% if item.auto_send_enabled %} checked{% endif %}> Auto</label>
+              <button class="integration-button" type="submit">Salvar</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% elif active_tab == "diagnostics" %}
+<section class="settings-section integration-section">
+  <div class="settings-section-heading">
+    <div>
+      <h2>Diagnóstico Claro PBroker</h2>
+      <p>Verificação somente leitura da disponibilidade, autenticação, heartbeat do Worker e histórico sanitizado.</p>
+    </div>
+  </div>
+  <dl class="integration-overview-facts">
+    <div><dt>Disponibilidade do Portal</dt><dd>{{ pbroker.availability_label }}</dd></div>
+    <div><dt>Autenticação / Credenciais</dt><dd>{% if cfg.simulation_mode %}Modo simulação ativo{% elif integration.credentials_configured %}Credenciais configuradas (protegidas){% else %}Não configuradas{% endif %}</dd></div>
+    <div><dt>Último teste</dt><dd>{% if integration.last_test_at %}{{ integration.last_test_at|date:"d/m/Y H:i:s" }}{% else %}Ainda não testada{% endif %}</dd></div>
+    <div><dt>Latência</dt><dd>{% if integration.last_latency_ms != None %}{{ integration.last_latency_ms }} ms{% else %}—{% endif %}</dd></div>
+    <div><dt>Worker ARION</dt><dd>{% if pbroker.worker.worker_alive %}Ativo{% if pbroker.worker.worker_heartbeat_at %} · heartbeat {{ pbroker.worker.worker_heartbeat_at|date:"d/m/Y H:i:s" }}{% endif %}{% else %}Sem atividade{% endif %}</dd></div>
+    <div><dt>Lease Claro PBroker</dt><dd>{% if pbroker.worker.pbroker_running %}Em execução{% else %}Livre{% endif %}</dd></div>
+    <div><dt>Última coleta</dt><dd>{% if pbroker.sync_state and pbroker.sync_state.last_success_at %}{{ pbroker.sync_state.last_success_at|date:"d/m/Y H:i:s" }}{% else %}Sem coleta registrada{% endif %}</dd></div>
+    <div><dt>Última falha sanitizada</dt><dd>{% if pbroker.last_error %}<span class="integration-error-copy">{{ pbroker.last_error }}</span>{% else %}Nenhuma falha recente{% endif %}</dd></div>
+  </dl>
+  <div class="integration-actions">
+    {% if can_run %}
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-test' %}">{% csrf_token %}
+      <button class="settings-button" type="submit">Testar conexão (somente leitura)</button>
+    </form>
+    {% endif %}
+    <a class="integration-button" href="{% url 'configuracoes:integracoes:runs' %}">Histórico completo de operações</a>
+  </div>
+</section>
+<section class="settings-section integration-section">
+  <div class="settings-section-heading"><div><h2>Histórico recente de execuções</h2><p>Resultados sanitizados sem tokens, cookies ou senhas.</p></div></div>
+  {% include "integracoes/_run_list.html" with run_list=runs %}
+</section>
+
+{% elif active_tab == "operation" %}
+<section class="settings-section integration-section">
+  <div class="settings-section-heading">
+    <div>
+      <h2>Operação controlada</h2>
+      <p>Enfileire coletas, monitore execuções assíncronas ou interrompa novas execuções sem afetar CMDB, OTRS ou Web.</p>
+    </div>
+  </div>
+  <div class="integration-actions">
+    {% if can_view_recs %}<a class="settings-button" href="{% url 'claro_pbroker:index' %}">Abrir painel operacional das RECs</a>{% endif %}
+    {% if can_run %}
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
+      <input type="hidden" name="job_type" value="COLLECT">
+      <button class="integration-button" type="submit"{% if cfg.paused %} disabled{% endif %}>Enfileirar coleta manual</button>
+    </form>
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
+      <input type="hidden" name="job_type" value="FULL_CYCLE">
+      <button class="integration-button" type="submit"{% if cfg.paused %} disabled{% endif %}>Enfileirar ciclo controlado</button>
+    </form>
+    {% endif %}
+    {% if can_manage %}
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-pause' %}">{% csrf_token %}
+      <button class="integration-button{% if not cfg.paused %} integration-button--danger{% endif %}" type="submit">
+        {% if cfg.paused %}Retomar novas execuções{% else %}Interromper novas execuções{% endif %}
+      </button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="integration-results">
+    <h3>Fila de execuções do Worker <span>Últimas 12</span></h3>
+    {% if jobs %}
+    <div class="integration-table-wrap">
+      <table class="integration-table">
+        <thead><tr><th>ID</th><th>Operação</th><th>Status</th><th>Solicitante</th><th>Criado em</th><th>Diagnóstico</th></tr></thead>
+        <tbody>
+          {% for job in jobs %}
+          <tr>
+            <td>#{{ job.pk }}</td>
+            <td>{{ job.get_job_type_display }}</td>
+            <td>{{ job.get_status_display }}</td>
+            <td>{% if job.requested_by %}{{ job.requested_by.get_username }}{% else %}Sistema{% endif %}</td>
+            <td>{{ job.created_at|date:"d/m/Y H:i:s" }}</td>
+            <td>{{ job.error_message|default:"—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="integration-empty">Nenhuma solicitação assíncrona registrada.</p>
+    {% endif %}
+  </div>
+
+  <div class="integration-results">
+    <h3>Registros pendentes no escopo <span>{{ pbroker.pending_recs }}</span></h3>
+    {% if pending_records %}
+    <div class="integration-table-wrap">
+      <table class="integration-table">
+        <thead><tr><th>REC</th><th>Cliente</th><th>Projeto</th><th>Estado</th><th>Coletada em</th><th></th></tr></thead>
+        <tbody>
+          {% for rec in pending_records %}
+          <tr>
+            <td><strong>{{ rec.rec_id }}</strong></td>
+            <td>{{ rec.client_raw|default:"—" }}</td>
+            <td>{{ rec.canonical_project }}</td>
+            <td>{{ rec.get_state_display }}</td>
+            <td>{{ rec.collected_at|date:"d/m/Y H:i" }}</td>
+            <td>{% if can_view_recs %}<a href="{% url 'claro_pbroker:detail' rec.rec_id %}">Abrir →</a>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="integration-empty">Nenhum registro pendente no escopo atual.</p>
+    {% endif %}
+  </div>
+
+  <div class="integration-results">
+    <h3>Falhas e pendências de intervenção <span>{{ pbroker.failure_recs }}</span></h3>
+    {% if failure_records %}
+    <div class="integration-table-wrap">
+      <table class="integration-table">
+        <thead><tr><th>REC</th><th>Projeto</th><th>Estado</th><th>Tentativas</th><th>Erro sanitizado</th><th></th></tr></thead>
+        <tbody>
+          {% for rec in failure_records %}
+          <tr>
+            <td><strong>{{ rec.rec_id }}</strong></td>
+            <td>{{ rec.canonical_project }}</td>
+            <td>{{ rec.get_state_display }}</td>
+            <td>{{ rec.attempts }}</td>
+            <td>{{ rec.last_error|default:"—" }}</td>
+            <td>{% if can_view_recs %}<a href="{% url 'claro_pbroker:detail' rec.rec_id %}">Reconciliar →</a>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="integration-empty">Nenhuma falha ou pendência aberta no escopo atual.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% else %}
+<section class="settings-section integration-section">
+  <div class="settings-section-heading"><div><h2>Visão geral</h2><p>Resumo seguro da integração Claro PBroker no ARION OPS.</p></div></div>
+  <dl class="integration-overview-facts">
+    <div><dt>Nome</dt><dd>Claro PBroker</dd></div>
+    <div><dt>Tipo</dt><dd>Portal externo / automação</dd></div>
+    <div><dt>Estado operacional</dt><dd>{{ pbroker.op_state_label }}</dd></div>
+    <div><dt>Disponibilidade</dt><dd>{{ pbroker.availability_label }}</dd></div>
+    <div><dt>Modo</dt><dd>{{ cfg.operation_mode|capfirst }} · {% if cfg.simulation_mode %}Simulação{% else %}Real{% endif %}</dd></div>
+    <div><dt>Intervalo / Janela OTRS</dt><dd>{{ cfg.collect_interval_seconds }}s · {{ cfg.otrs_window_minutes }} min</dd></div>
+    <div><dt>RECs coletadas (escopo)</dt><dd>{{ pbroker.total_recs }}</dd></div>
+    <div><dt>Aguardando / Pendências</dt><dd>{{ pbroker.pending_recs }} aguardando · {{ pbroker.failure_recs }} falhas</dd></div>
+    <div><dt>Worker</dt><dd>{% if pbroker.worker.worker_alive %}Ativo{% else %}Sem atividade{% endif %}</dd></div>
+    <div><dt>Último teste</dt><dd>{% if integration.last_test_at %}{{ integration.last_test_at|date:"d/m/Y H:i:s" }}{% if integration.last_latency_ms != None %} · {{ integration.last_latency_ms }} ms{% endif %}{% else %}Ainda não testada{% endif %}</dd></div>
+    <div><dt>Última coleta</dt><dd>{% if pbroker.sync_state and pbroker.sync_state.last_success_at %}{{ pbroker.sync_state.last_success_at|date:"d/m/Y H:i:s" }}{% else %}Sem coleta registrada{% endif %}</dd></div>
+    <div><dt>Última falha</dt><dd>{% if pbroker.last_error %}<span class="integration-error-copy">{{ pbroker.last_error }}</span>{% else %}Sem falha recente{% endif %}</dd></div>
+  </dl>
+  <div class="integration-actions">
+    {% if can_view_recs %}<a class="settings-button" href="{% url 'claro_pbroker:index' %}">Abrir painel operacional</a>{% endif %}
+    {% if can_run %}<form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-test' %}">{% csrf_token %}<button class="integration-button" type="submit">Testar conexão</button></form>{% endif %}
+    {% if can_manage %}<a class="integration-button" href="?tab=configuration">Editar configuração</a>{% endif %}
+    <a class="integration-button" href="?tab=operation">Operação e fila</a>
+  </div>
+</section>
+<section class="settings-section integration-section">
+  <div class="settings-section-heading"><div><h2>Execuções recentes</h2><p>Resultados sanitizados sem credenciais.</p></div><a class="integration-link" href="{% url 'configuracoes:integracoes:runs' %}">Ver histórico →</a></div>
+  {% include "integracoes/_run_list.html" with run_list=runs %}
+</section>
+{% endif %}
+
+{% if can_manage %}
+<dialog class="integration-dialog" id="pbroker-remove-creds">
+  <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-remove-credentials' %}">{% csrf_token %}
+    <input type="hidden" name="confirm" value="yes">
+    <h2>Remover credenciais</h2>
+    <p>O usuário e a senha protegida do Portal Claro serão removidos e a operação externa real será desabilitada.</p>
+    <div>
+      <button class="integration-button" type="button" data-dialog-close>Cancelar</button>
+      <button class="integration-button integration-button--danger" type="submit">Remover credenciais</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

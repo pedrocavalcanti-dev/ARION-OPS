@@ -86,6 +86,22 @@
       </dl>
       <span class="integration-link">Configuração e testes <span aria-hidden="true">→</span></span>
     </a>
+
+    <a class="integration-card integration-card--portal" data-integration-card href="{% url 'configuracoes:integracoes:claro-pbroker' %}">
+      <div class="integration-card-top"><span class="integration-icon" aria-hidden="true">⇄</span><span class="integration-source-badge">PORTAL EXTERNO · AUTOMAÇÃO</span><span class="integration-status integration-status--{{ claro_pbroker.integration.status }}"><i></i>{{ claro_pbroker.availability_label }}</span></div>
+      <h3>Claro PBroker</h3><p class="integration-kind">Portal externo / automação · {{ claro_pbroker.op_state_label }}</p>
+      {% if claro_pbroker.running_job %}<p class="integration-running"><i></i>Execução em andamento</p>{% endif %}
+      <dl class="integration-facts integration-facts--compact">
+        <div><dt>Último teste</dt><dd>{% if claro_pbroker.integration.last_test_at %}{{ claro_pbroker.integration.last_test_at|date:"d/m/Y H:i" }}{% else %}Ainda não testada{% endif %}</dd></div>
+        <div><dt>Última coleta</dt><dd>{% if claro_pbroker.sync_state and claro_pbroker.sync_state.last_success_at %}{{ claro_pbroker.sync_state.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem coleta registrada{% endif %}</dd></div>
+        <div><dt>Latência</dt><dd>{% if claro_pbroker.integration.last_latency_ms != None %}{{ claro_pbroker.integration.last_latency_ms }} ms{% else %}—{% endif %}</dd></div>
+        <div><dt>RECs / Aguardando</dt><dd>{{ claro_pbroker.total_recs }} coletadas · {{ claro_pbroker.pending_recs }} aguardando</dd></div>
+        <div><dt>Worker</dt><dd>{% if claro_pbroker.worker.worker_alive %}Ativo{% else %}Sem atividade{% endif %}</dd></div>
+        <div><dt>Modo</dt><dd>{% if claro_pbroker.config.simulation_mode %}Simulação{% else %}Real{% endif %} · {{ claro_pbroker.config.operation_mode|capfirst }}</dd></div>
+      </dl>
+      {% if claro_pbroker.last_error %}<span class="integration-card-alert">Falha recente: {{ claro_pbroker.last_error|truncatechars:72 }}</span>{% endif %}
+      <span class="integration-link">Configuração e monitoramento <span aria-hidden="true">→</span></span>
+    </a>
   </div>
 </section>
 
@@ -121,6 +137,19 @@
           {% if otrs_retry_at %}<div><dt>Próxima tentativa</dt><dd>{{ otrs_retry_at|date:"d/m/Y H:i:s" }}</dd></div>{% endif %}
         </dl>
         {% if otrs_sync.last_error or otrs_setup_notice %}<p class="integration-next-action">Ação sugerida: confira o túnel local, TLS, usuário somente leitura e nome do banco; depois execute o teste de conexão. O snapshot anterior permanece disponível durante uma falha.</p>{% endif %}
+      </div>
+    </details>
+
+    <details class="integration-diagnostic" data-integration-card>
+      <summary><span><strong>Claro PBroker · automação de RECs</strong><small>Portal externo, e-mail de tratativa, correlação OTRS RO e registro</small></span><span class="integration-diagnostic-summary"><b>{{ claro_pbroker.total_recs }}</b> RECs <i aria-hidden="true">·</i> <b>{{ claro_pbroker.pending_recs }}</b> aguardando <i aria-hidden="true">·</i> <b>{{ claro_pbroker.failure_recs }}</b> pendências</span></summary>
+      <div class="integration-diagnostic-content">
+        <dl class="integration-facts integration-facts--diagnostic">
+          <div><dt>Estado operacional</dt><dd>{{ claro_pbroker.op_state_label }}</dd></div>
+          <div><dt>Última coleta</dt><dd>{% if claro_pbroker.sync_state and claro_pbroker.sync_state.last_success_at %}{{ claro_pbroker.sync_state.last_success_at|date:"d/m/Y H:i:s" }}{% else %}Sem coleta registrada{% endif %}</dd></div>
+          <div><dt>Worker / Heartbeat</dt><dd>{% if claro_pbroker.worker.worker_alive %}Ativo{% if claro_pbroker.worker.worker_heartbeat_at %} · {{ claro_pbroker.worker.worker_heartbeat_at|date:"H:i:s" }}{% endif %}{% else %}Sem atividade{% endif %}</dd></div>
+          <div><dt>Última falha sanitizada</dt><dd>{% if claro_pbroker.last_error %}<span class="integration-error-copy">{{ claro_pbroker.last_error }}</span>{% else %}Sem falha registrada{% endif %}</dd></div>
+        </dl>
+        <p class="integration-next-action"><a class="integration-link" href="{% url 'configuracoes:integracoes:claro-pbroker' %}">Abrir configuração e diagnóstico</a> {% if perms.claro_pbroker.view_pbroker_recs %}· <a class="integration-link" href="{% url 'claro_pbroker:index' %}">Abrir painel operacional de RECs</a>{% endif %}</p>
       </div>
     </details>
   </div>

@@ -1,0 +1,405 @@
+"""Persistent models for the Claro PBroker integration.
+
+External Claro payload attributes are intentionally separated from internal
+ARION OPS workflow state, retries, locks, idempotency keys, and audit logs.
+"""
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+
+PERMISSIONS = (
+    ("view_pbroker_recs", "Visualizar painel operacional Claro PBroker"),
+    ("operate_pbroker_recs", "Aprovar, classificar, vincular e reprocessar RECs"),
+    ("discard_pbroker_recs", "Cancelar ou descartar RECs com justificativa auditada"),
+    ("manage_pbroker_config", "Configurar destinatários, aliases e operação Claro PBroker"),
+)
+
+
+class ClaroPBrokerProject(models.TextChoices):
+    CORREIOS = "CORREIOS", "Correios"
+    CAIXA = "CAIXA", "Caixa Econômica"
+    BB = "BB", "Banco do Brasil"
+    CARREFOUR = "CARREFOUR", "Carrefour"
+    DIVERSOS = "DIVERSOS", "Diversos"
+
+
+class ClaroPBrokerState(models.TextChoices):
+    COLLECTED = "COLLECTED", "Coletado"
+    AWAITING_SEND = "AWAITING_SEND", "Aguardando envio"
+    AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION", "Aguardando confirmação"
+    EMAIL_SENT = "EMAIL_SENT", "E-mail enviado"
+    AWAITING_OTRS_TICKET = "AWAITING_OTRS_TICKET", "Aguardando ticket OTRS"
+    TICKET_LOCATED = "TICKET_LOCATED", "Ticket localizado"
+    AWAITING_CLARO_REGISTRATION = "AWAITING_CLARO_REGISTRATION", "Aguardando registro Claro"
+    REGISTERING = "REGISTERING", "Registrando"
+    REGISTERED = "REGISTERED", "Registrado"
+    RECOVERABLE_FAILURE = "RECOVERABLE_FAILURE", "Falha recuperável"
+    NEEDS_INTERVENTION = "NEEDS_INTERVENTION", "Necessita intervenção"
+    DISCARDED = "DISCARDED", "Cancelado / Descartado"
+
+
+class ClaroPBrokerOrigin(models.TextChoices):
+    MANUAL = "MANUAL", "Manual"
+    AUTOMATIC = "AUTOMATICA", "Automática"
+    LEGACY_IMPORT = "IMPORTACAO", "Importação legada"
+
+
+class ClaroPBrokerRecord(models.Model):
+    """Operational REC record managed by ARION OPS."""
+
+    class FailedStage(models.TextChoices):
+        NONE = "", "Nenhuma"
+        COLLECT = "collect", "Coleta"
+        EMAIL = "email", "Envio de e-mail"
+        OTRS = "otrs", "Localização OTRS"
+        REGISTER = "register", "Registro na Claro"
+
+    # ── Dados provenientes do Portal Claro (origem externa) ───────────────
+    rec_id = models.CharField("Identificador REC", max_length=40, unique=True)
+    recovery_number = models.CharField("Numeração de recuperação", max_length=40, db_index=True)
+    client_raw = models.CharField("Cliente (Claro)", max_length=150, blank=True, db_index=True)
+    claro_designation = models.CharField("Designação Claro", max_length=150, blank=True, db_index=True)
+    operator_designation = models.CharField("BL / Designação Operadora", max_length=150, blank=True, db_index=True)
+    symptom = models.TextField("Sintoma", blank=True)
+    interface_status = models.CharField("Status da interface", max_length=40, blank=True)
+    equipment_status = models.CharField("Status do equipamento", max_length=40, blank=True)
+    operator_ticket_external = models.CharField("Chamado na operadora (Claro)", max_length=80, blank=True, db_index=True)
+    portal_opened_at = models.DateTimeField("Abertura no portal Claro", null=True, blank=True, db_index=True)
+    operator_registered_at = models.DateTimeField("Registro na operadora (Claro)", null=True, blank=True)
+    portal_updated_at = models.DateTimeField("Atualização no portal Claro", null=True, blank=True)
+    claro_payload_meta = models.JSONField("Metadados Claro (sanitizados)", default=dict, blank=True)
+
+    # ── Normalização canônica ARION OPS (Data Scope: Operadora × Projeto) ─
+    operator_name = models.CharField("Operadora", max_length=60, default="CLARO", db_index=True)
+    project_code = models.CharField(
+        "Código do projeto",
+        max_length=24,
+        choices=ClaroPBrokerProject.choices,
+        default=ClaroPBrokerProject.DIVERSOS,
+        db_index=True,
+    )
+    canonical_project = models.CharField("Projeto canônico", max_length=140, default="Diversos", db_index=True)
+
+    # ── Estado interno do processamento ARION OPS ─────────────────────────
+    state = models.CharField(
+        "Estado operacional",
+        max_length=32,
+        choices=ClaroPBrokerState.choices,
+        default=ClaroPBrokerState.COLLECTED,
+        db_index=True,
+    )
+    failed_stage = models.CharField(
+        "Etapa da falha",
+        max_length=16,
+        choices=FailedStage.choices,
+        default=FailedStage.NONE,
+        blank=True,
+    )
+    otrs_ticket_number = models.CharField("Ticket OTRS", max_length=40, blank=True, db_index=True)
+    otrs_ticket_external_id = models.PositiveBigIntegerField("ID interno Ticket OTRS", null=True, blank=True)
+    otrs_queue_name = models.CharField("Fila OTRS", max_length=200, blank=True)
+    otrs_candidates = models.JSONField("Candidatos OTRS (reconciliação)", default=list, blank=True)
+
+    collected_at = models.DateTimeField("Data de coleta", default=timezone.now, db_index=True)
+    email_sent_at = models.DateTimeField("Data de envio do e-mail", null=True, blank=True, db_index=True)
+    otrs_located_at = models.DateTimeField("Data de localização OTRS", null=True, blank=True)
+    registered_at = models.DateTimeField("Data de registro na Claro", null=True, blank=True, db_index=True)
+    discarded_at = models.DateTimeField("Data de cancelamento/descarte", null=True, blank=True)
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_records",
+        verbose_name="Responsável",
+    )
+    origin_collect = models.CharField(
+        "Origem da coleta",
+        max_length=16,
+        choices=ClaroPBrokerOrigin.choices,
+        default=ClaroPBrokerOrigin.AUTOMATIC,
+    )
+    origin_send = models.CharField(
+        "Origem do envio",
+        max_length=16,
+        choices=ClaroPBrokerOrigin.choices,
+        blank=True,
+        default="",
+    )
+    collected_by_label = models.CharField("Coletado por", max_length=150, blank=True)
+    sent_by_label = models.CharField("Enviado por", max_length=150, blank=True)
+
+    attempts = models.PositiveSmallIntegerField("Tentativas", default=0)
+    next_attempt_at = models.DateTimeField("Próxima tentativa", null=True, blank=True, db_index=True)
+    last_error = models.CharField("Último erro (sanitizado)", max_length=240, blank=True)
+    last_error_code = models.CharField("Código técnico do erro", max_length=60, blank=True)
+
+    email_operation_key = models.CharField(
+        "Chave idempotente de e-mail",
+        max_length=80,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+    registration_operation_key = models.CharField(
+        "Chave idempotente de registro",
+        max_length=80,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+
+    discard_reason = models.TextField("Justificativa de cancelamento/descarte", blank=True)
+    discarded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="discarded_claro_pbroker_records",
+        verbose_name="Cancelado por",
+    )
+
+    legacy_source = models.CharField("Origem legada", max_length=40, blank=True)
+    legacy_id = models.PositiveIntegerField("ID legado", null=True, blank=True)
+    is_historical_import = models.BooleanField("Registro histórico importado", default=False, db_index=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-portal_opened_at", "-collected_at", "-pk")
+        permissions = PERMISSIONS
+        indexes = [
+            models.Index(fields=("state", "is_historical_import", "next_attempt_at"), name="pbroker_queue_due_idx"),
+            models.Index(fields=("canonical_project", "state"), name="pbroker_proj_state_idx"),
+            models.Index(fields=("operator_name", "canonical_project"), name="pbroker_scope_idx"),
+        ]
+        verbose_name = "REC Claro PBroker"
+        verbose_name_plural = "RECs Claro PBroker"
+
+    def __str__(self):
+        return f"REC {self.rec_id} · {self.canonical_project} [{self.get_state_display()}]"
+
+    @property
+    def primary_portal_date(self):
+        return (
+            self.portal_opened_at
+            or self.operator_registered_at
+            or self.portal_updated_at
+            or self.collected_at
+        )
+
+    @property
+    def has_external_ticket(self):
+        return bool(str(self.operator_ticket_external or "").strip())
+
+    @property
+    def has_otrs_ticket(self):
+        return bool(str(self.otrs_ticket_number or "").strip())
+
+    @property
+    def is_terminal(self):
+        return self.state in {ClaroPBrokerState.REGISTERED, ClaroPBrokerState.DISCARDED}
+
+    @property
+    def is_simulated(self):
+        meta = self.claro_payload_meta if isinstance(self.claro_payload_meta, dict) else {}
+        return (
+            self.legacy_source == "simulation"
+            or bool(meta.get("simulated"))
+            or str(self.rec_id or "").strip().upper().startswith("SIM-")
+        )
+
+
+class ClaroPBrokerProjectAlias(models.Model):
+    """Configurable mapping from Claro raw client names to canonical ARION OPS projects."""
+
+    client_normalized = models.CharField("Cliente normalizado (Claro)", max_length=120, unique=True)
+    project_code = models.CharField("Código do projeto", max_length=24, choices=ClaroPBrokerProject.choices)
+    canonical_project = models.CharField("Projeto canônico ARION OPS", max_length=140)
+    requires_confirmation = models.BooleanField("Exige confirmação humana antes do e-mail", default=False)
+    active = models.BooleanField("Ativo", default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("client_normalized",)
+        verbose_name = "alias de cliente Claro PBroker"
+        verbose_name_plural = "aliases de clientes Claro PBroker"
+
+    def __str__(self):
+        return f"{self.client_normalized} → {self.canonical_project}"
+
+
+class ClaroPBrokerEmailConfig(models.Model):
+    """Recipient routing configuration per project for Claro PBroker solicitation emails."""
+
+    project_code = models.CharField(
+        "Projeto",
+        max_length=24,
+        choices=ClaroPBrokerProject.choices,
+        unique=True,
+    )
+    canonical_project = models.CharField("Projeto canônico", max_length=140)
+    recipients = models.TextField("Destinatários (Para)", blank=True, help_text="Separe múltiplos e-mails por vírgula.")
+    cc = models.TextField("Cópia (CC)", blank=True, help_text="Opcional. Separe múltiplos e-mails por vírgula.")
+    active = models.BooleanField("Ativo", default=True)
+    auto_send_enabled = models.BooleanField("Permitir envio automático neste projeto", default=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_email_configs",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("project_code",)
+        verbose_name = "configuração de e-mail Claro PBroker"
+        verbose_name_plural = "configurações de e-mail Claro PBroker"
+
+    def __str__(self):
+        return f"{self.canonical_project} ({self.project_code})"
+
+    def recipient_list(self):
+        return [item.strip() for item in str(self.recipients or "").split(",") if item.strip()]
+
+    def cc_list(self):
+        return [item.strip() for item in str(self.cc or "").split(",") if item.strip()]
+
+
+class ClaroPBrokerEmailDispatch(models.Model):
+    """Immutable ledger of every email solicitation attempt for idempotency and auditing."""
+
+    class Status(models.TextChoices):
+        SENT = "SENT", "Enviado"
+        SIMULATED = "SIMULATED", "Simulado"
+        FAILED = "FAILED", "Falha"
+        UNCERTAIN = "UNCERTAIN", "Resultado indeterminado"
+        BLOCKED = "BLOCKED", "Bloqueado"
+
+    class ProviderMode(models.TextChoices):
+        SIMULATED = "simulated", "Simulado (DEV)"
+        SMTP_CUSTOM = "smtp_custom", "SMTP dedicado Claro PBroker"
+        BREVO_SMTP = "brevo_smtp", "Brevo SMTP (ARION OPS)"
+
+    record = models.ForeignKey(ClaroPBrokerRecord, on_delete=models.CASCADE, related_name="email_dispatches")
+    operation_id = models.CharField("ID da operação", max_length=64, unique=True)
+    subject = models.CharField("Assunto", max_length=300)
+    sender_effective = models.CharField("Remetente efetivo", max_length=254, blank=True)
+    recipients_effective = models.JSONField("Destinatários efetivos", default=list)
+    cc_effective = models.JSONField("CC efetivos", default=list)
+    provider_mode = models.CharField("Provedor", max_length=20, choices=ProviderMode.choices, default=ProviderMode.SIMULATED)
+    status = models.CharField("Status", max_length=16, choices=Status.choices, db_index=True)
+    error_message = models.CharField("Diagnóstico sanitizado", max_length=240, blank=True)
+    origin = models.CharField("Origem", max_length=16, choices=ClaroPBrokerOrigin.choices, default=ClaroPBrokerOrigin.MANUAL)
+    triggered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_email_dispatches",
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        verbose_name = "disparo de e-mail Claro PBroker"
+        verbose_name_plural = "disparos de e-mail Claro PBroker"
+
+    def __str__(self):
+        return f"{self.operation_id} · REC {self.record.rec_id} · {self.status}"
+
+
+class ClaroPBrokerEvent(models.Model):
+    """Append-only operational event log for each REC."""
+
+    record = models.ForeignKey(ClaroPBrokerRecord, on_delete=models.CASCADE, related_name="events")
+    previous_state = models.CharField("Estado anterior", max_length=32, blank=True)
+    new_state = models.CharField("Novo estado", max_length=32, blank=True)
+    action = models.CharField("Ação", max_length=64, db_index=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_events",
+    )
+    actor_label = models.CharField("Executor", max_length=150, blank=True)
+    justification = models.TextField("Justificativa / detalhe", blank=True)
+    metadata = models.JSONField("Metadados sanitizados", default=dict, blank=True)
+    run = models.ForeignKey(
+        "integracoes.IntegrationRun",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_events",
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        indexes = [models.Index(fields=("record", "created_at"), name="pbroker_event_rec_at_idx")]
+        verbose_name = "evento Claro PBroker"
+        verbose_name_plural = "eventos Claro PBroker"
+
+    def __str__(self):
+        return f"REC {self.record.rec_id} · {self.action}"
+
+
+class ClaroPBrokerJobRequest(models.Model):
+    """Persistent asynchronous queue consumed by integration_worker (never blocks HTTP)."""
+
+    class JobType(models.TextChoices):
+        FULL_CYCLE = "FULL_CYCLE", "Ciclo completo Claro PBroker"
+        COLLECT = "COLLECT", "Coleta manual de RECs"
+        REPROCESS_RECORD = "REPROCESS_RECORD", "Reprocessamento controlado de REC"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pendente"
+        RUNNING = "RUNNING", "Em execução"
+        COMPLETED = "COMPLETED", "Concluído"
+        FAILED = "FAILED", "Falha"
+        CANCELLED = "CANCELLED", "Cancelado"
+
+    job_type = models.CharField("Tipo de operação", max_length=24, choices=JobType.choices, db_index=True)
+    status = models.CharField("Status", max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    target_record = models.ForeignKey(
+        ClaroPBrokerRecord,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="job_requests",
+    )
+    payload = models.JSONField("Parâmetros", default=dict, blank=True)
+    result_summary = models.JSONField("Resumo do resultado", default=dict, blank=True)
+    error_message = models.CharField("Erro sanitizado", max_length=240, blank=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_job_requests",
+    )
+    run = models.ForeignKey(
+        "integracoes.IntegrationRun",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="claro_pbroker_jobs",
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        indexes = [models.Index(fields=("status", "created_at"), name="pbroker_job_status_idx")]
+        verbose_name = "solicitação de execução Claro PBroker"
+        verbose_name_plural = "solicitações de execução Claro PBroker"
+
+    def __str__(self):
+        return f"{self.get_job_type_display()} · {self.get_status_display()}"
