@@ -94,6 +94,39 @@ class WindowsDPAPISecretProtector(SecretProtector):
             del source_buffer, raw
 
 
+class FernetEnvSecretProtector(SecretProtector):
+    """Linux/Docker credential backend keyed by ARION_CREDENTIAL_KEY (Fernet).
+
+    Windows deployments keep WindowsDPAPISecretProtector; DPAPI ciphertexts are
+    never portable to Linux and credentials must be re-entered on the target host.
+    """
+
+    PREFIX = "fernet:"
+
+    def _fernet(self):
+        key = os.getenv("ARION_CREDENTIAL_KEY", "").strip()
+        if not key:
+            raise SecretStorageUnavailable()
+        try:
+            from cryptography.fernet import Fernet
+            return Fernet(key.encode("ascii"))
+        except Exception:
+            raise SecretStorageUnavailable() from None
+
+    def protect(self, plaintext: str) -> str:
+        token = self._fernet().encrypt(plaintext.encode("utf-8"))
+        return self.PREFIX + token.decode("ascii")
+
+    def unprotect(self, ciphertext: str) -> str:
+        if not ciphertext.startswith(self.PREFIX):
+            raise SecretStorageUnavailable()
+        try:
+            raw = self._fernet().decrypt(ciphertext[len(self.PREFIX):].encode("ascii"))
+            return raw.decode("utf-8")
+        except Exception:
+            raise SecretStorageUnavailable() from None
+
+
 class TestSecretProtector(SecretProtector):
     """Test-only reversible backend. Never use for deployments."""
 
@@ -110,4 +143,6 @@ class TestSecretProtector(SecretProtector):
 
 
 def get_secret_protector() -> SecretProtector:
-    return WindowsDPAPISecretProtector()
+    if os.name == "nt":
+        return WindowsDPAPISecretProtector()
+    return FernetEnvSecretProtector()

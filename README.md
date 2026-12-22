@@ -8,7 +8,7 @@ O **ARION OPS** centraliza a exploração operacional diária dos circuitos sinc
 
 O sistema opera sobre espelhos locais sincronizados em modo somente leitura a partir das fontes oficiais, mantendo a navegação rápida e desacoplada da latência dos sistemas externos.
 
-A versão registrada no catálogo central é **1.4.0**. Consulte a [nota técnica](docs/08-releases/v1.4.0.md), o [resumo gerencial](docs/08-releases/v1.4.0-resumo-gerencial.md) e o [checklist futuro para Windows Server](docs/08-releases/v1.4.0-implantacao-windows.md). A publicação do código não executa deploy nem transporta dados históricos.
+A versão registrada no catálogo central é **1.4.2**. Consulte a [nota técnica da 1.4.2](docs/08-releases/v1.4.2.md), a [documentação do Claro PBroker](docs/06-integracoes-e-dados/claro-pbroker.md) e o [guia de implantação e produção](docs/02-arquitetura/implantacao-e-producao.md). A publicação do código no GitHub não executa deploy nem transporta dados históricos.
 
 ## Objetivo
 
@@ -19,7 +19,8 @@ Reduzir a fragmentação entre consultas operacionais e oferecer visão consolid
 - **Cancelamentos (`/cancelamentos/`):** triagem humana OTRS, fluxo operacional, responsáveis, pendências, histórico e valores informados; [Dashboard Gerencial](docs/05-funcionalidades/cancelamentos-dashboard.md) dedicado em `/cancelamentos/dashboard/`.
 - **Dashboard (`/dashboard/`):** visão executiva de links, chamados e séries temporais.
 - **Chamados (`/chamados/`):** fila operacional do NOC com acompanhamento interno (`TicketTracking`), notas, prioridade local e histórico.
-- **Cockpit (`/cockpit/`):** motor analítico com contextos Suporte, Cancelamentos e Geral, views salvas e exportações CSV/PDF/XLSX.
+- **Cockpit (`/cockpit/`):** Cockpit 2.0 com navegação histórica ilimitada, busca inteligente estilo Mapa GEO, ledger exato de backlog (`Backlog final = Backlog inicial + Entradas − Saídas`), calendário mensal com detalhamento diário, análise **Planta CMDB × Chamados**, views salvas e exportações CSV/PDF/XLSX.
+- **Claro PBroker (`/claro-pbroker/`):** integração nativa de automação de RECs da Claro (substituição controlada do ARION Broker legado), com modelo HTML oficial de abertura de chamados, localização direta no OTRS somente leitura, aprovação manual e monitoramento na Central de Integrações (desabilitada para operações externas reais por padrão).
 - **Mapa (`/mapa/`):** distribuição geográfica por UF, modos operacionais e detalhamento estadual com Mapbox GL JS.
 - **Rankings (`/rankings/`):** análise comparativa de provedores/ISP, exposição por links ativos, incidência proporcional e Índice ARION.
 - **Qualidade (`/qualidade/`):** gestão de reincidências (episódios de 30 dias), carteira de Links Prioritários, Ordens de Qualidade (OQs), ciclos RREIP, contatos e histórico.
@@ -142,7 +143,8 @@ Os scripts operacionais para Windows e Cloudflare Tunnel estão em `deploy/windo
 - `deploy\windows\install-arion.ps1`: instala dependências de frontend, executa build de produção, `collectstatic` e `production-check`.
 - `deploy\windows\production-check.ps1`: valida requisitos de segurança e configuração de produção sem exibir segredos.
 - `deploy\windows\install-tasks.ps1`: registra as tarefas agendadas `ARION-Web` e `ARION-Integration-Worker`.
-- `deploy\windows\start-arion.ps1` / `stop-arion.ps1` / `restart-arion.ps1` / `status-arion.ps1`: controle do supervisor local.
+- `deploy\windows\manage-arion.ps1` / `deploy\windows\ARION-OPS.bat`: Gerenciador Windows 2.0 com controle completo ou por serviço (`web`/`worker`), diagnósticos, logs, health check local e atualização controlada.
+- `deploy\windows\start-arion.ps1` / `stop-arion.ps1` / `restart-arion.ps1` / `status-arion.ps1`: controle individual do supervisor local (`run_process.py`).
 - `deploy\windows\backup-arion.ps1`: gera dump completo do MySQL fora da pasta web.
 
 Consulte o roteiro completo em [Implantação e Produção](docs/02-arquitetura/implantacao-e-producao.md).
@@ -150,7 +152,7 @@ Consulte o roteiro completo em [Implantação e Produção](docs/02-arquitetura/
 ## Segurança
 
 - **RBAC + Data Scope:** permissões funcionais via Django Groups/Permissions e recorte de dados (Operadora/Cliente × Projeto por interseção) imposto no backend antes de filtros, cálculos, paginação e exportações.
-- **Proteção de segredos:** credenciais de banco e conectores protegidas via DPAPI vinculada ao usuário de serviço Windows; `SECRET_KEY`, senhas e tokens jamais são expostos em UI, logs ou auditoria.
+- **Proteção de segredos:** credenciais de banco e conectores protegidas via DPAPI no Windows (e preparadas via `FernetEnvSecretProtector` + `ARION_CREDENTIAL_KEY` para futura migração Linux/Docker); `SECRET_KEY`, senhas e tokens jamais são expostos em UI, logs ou auditoria.
 - **Somente leitura nas origens:** nenhuma operação do ARION OPS altera dados no OTRS ou na CMDB.
 
 Detalhes em [Segurança](docs/03-seguranca-e-qualidade/seguranca.md).
@@ -167,7 +169,7 @@ Toda a documentação oficial está em Português do Brasil no diretório `docs/
 
 ## Estado atual
 
-Versão ativa no catálogo (`docs/08-releases/releases.json`): **1.2.0**. Consulte a matriz completa do que está **IMPLEMENTADO** e do que permanece **PLANEJADO** em:
+Versão ativa no catálogo (`docs/08-releases/releases.json`): **1.4.2**. Consulte a matriz completa do que está **IMPLEMENTADO** e do que permanece **PLANEJADO** em:
 
 - [Estado atual](docs/01-projeto/estado-atual.md)
 - [Roadmap](docs/01-projeto/roadmap.md)

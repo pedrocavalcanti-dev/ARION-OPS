@@ -57,7 +57,6 @@ class WindowsSupervisorEnvironmentTests(TestCase):
             with patch.dict(os.environ, {
                 "ARION_OTRS_LEGACY_NO_TLS_HOST": "process.example.invalid",
                 "ARION_TEST_INHERITED_VALUE": "preserved",
-                "ARION_ENV": "testing",
             }, clear=True):
                 summary = RUN_PROCESS._load_project_environment(project_root)
                 child_environment = RUN_PROCESS._child_environment()
@@ -65,18 +64,25 @@ class WindowsSupervisorEnvironmentTests(TestCase):
                 self.assertEqual(child_environment["ARION_OTRS_LEGACY_NO_TLS_HOST"], "process.example.invalid")
                 self.assertEqual(child_environment["ARION_TEST_INHERITED_VALUE"], "preserved")
                 self.assertEqual(child_environment["ARION_ENV"], "production")
-                self.assertEqual(os.environ["ARION_ENV"], "testing")
+                self.assertEqual(child_environment["DJANGO_SETTINGS_MODULE"], "config.settings")
+            with patch.dict(os.environ, {"ARION_ENV": "development"}, clear=True):
+                dev_child_environment = RUN_PROCESS._child_environment()
+                self.assertEqual(dev_child_environment["ARION_ENV"], "development")
 
     def test_status_requires_the_child_service_process_not_only_supervisor_lock(self):
-        # The supervisor now uses verified process records, not bare .child.pid files.
+        # The supervisor requires verified process records and confirmed running state for child_pid.
         supervisor = {"pid": 1234}
         launcher = {"pid": 5678, "created_at": 10, "running": True}
         child = {"pid": 5678, "created_at": 10, "executable": "python.exe"}
         with patch.object(RUN_PROCESS, "_is_locked", return_value=True), patch("builtins.print"):
-            with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, None]):
-                self.assertEqual(RUN_PROCESS._print_status("worker"), 2)
-            with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, child]):
-                self.assertEqual(RUN_PROCESS._print_status("worker"), 0)
+            with patch.object(RUN_PROCESS, "_read_state", return_value={"state": "running", "child_pid": 5678}):
+                with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, None]):
+                    self.assertEqual(RUN_PROCESS._print_status("worker"), 2)
+                with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, child]):
+                    self.assertEqual(RUN_PROCESS._print_status("worker"), 0)
+            with patch.object(RUN_PROCESS, "_read_state", return_value={"state": "starting"}):
+                with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, child]):
+                    self.assertEqual(RUN_PROCESS._print_status("worker"), 2)
 
 
 class IntegrationLeaseTests(TestCase):

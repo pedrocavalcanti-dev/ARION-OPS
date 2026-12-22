@@ -71,6 +71,14 @@ deploy/windows/cloudflare/*.json
 *.pem
 *.p12
 *.pfx
+*.pid
+*.lock
+*.har
+*.sqlite3
+*.sqlite3-*
+*.sqlite33
+playwright-state/
+modeloemail.html
 
 # Evidências privadas da migração de Cancelamentos
 arion-migracao/

@@ -1,6 +1,6 @@
 # Implantação e Produção
 
-Referência operacional do código **1.4.0**, revisada em 10/11/2026. Produção utiliza Windows Server, MySQL e processos Web/Worker. Esta revisão inspecionou o repositório, sem acessar o servidor ou executar deploy. A versão instalada, a configuração efetiva e a política de senhas do servidor devem ser consultadas antes de qualquer intervenção.
+Referência operacional do código **1.4.2**, revisada em 22/12/2026. Produção utiliza Windows Server, MySQL e processos Web/Worker. Esta revisão inspecionou o repositório e homologou localmente sobre MySQL 8.4.13 DEV, sem acessar o servidor de produção nem executar deploy. A versão instalada, a configuração efetiva e a política de senhas do servidor devem ser consultadas antes de qualquer intervenção.
 
 ## Ambiente conhecido e confirmação
 
@@ -53,6 +53,8 @@ Não publicar valores secretos. Configurações relevantes:
 - `ARION_WEB_PORT`: porta de loopback que deve coincidir com o ingress. O bind permanece `127.0.0.1`.
 - `DATABASE_URL`, quando presente, tem precedência sobre a conexão **active** do arquivo local. Um banco **candidate** não é escolhido automaticamente. Não imprimir a URL, o arquivo de configuração ou o dicionário `DATABASES`.
 - `ARION_DATABASE_CONFIG`, `DJANGO_STATIC_ROOT`, `DJANGO_FRONTEND_MANIFEST` e `DJANGO_MEDIA_ROOT`: confirmar os overrides e ACLs. `ARION_FRONTEND_MANIFEST_PATH` é o nome do setting Django resolvido pelo override `DJANGO_FRONTEND_MANIFEST`.
+- `ARION_CREDENTIAL_KEY`: não utilizada no Windows (que usa DPAPI); obrigatória apenas em futura implantação Linux/Docker para o backend `FernetEnvSecretProtector`.
+- `CLARO_PBROKER_CHROMIUM_DISABLE_SANDBOX=false`: preserva a sandbox nativa do Chromium; a integração Claro PBroker nasce desabilitada em modo simulação/manual na Central de Integrações até homologação real autorizada.
 - `DJANGO_SECURE_SSL_REDIRECT` e `DJANGO_SECURE_HSTS_SECONDS`: defaults de produção são redirect ativo e HSTS **31536000 segundos**, sem preload/includeSubDomains automáticos. O checker exige pelo menos 3600 segundos; esse mínimo não é o default do setting. Conferir o valor efetivo.
 
 O supervisor carrega `.env` da raiz com precedência para variáveis já herdadas do Windows. Alterar o arquivo sem reiniciar o processo não atualiza o ambiente em uso. O banco ativo é resolvido por `integracoes/services/arion_database.py`; não alternar a conexão durante uma revisão documental.
@@ -98,9 +100,9 @@ O build reutiliza Node 24 e o lockfile: `npm ci`, seguido de `npm run build:prod
 
 JavaScript próprio tem fonte canônica em `frontend_src/js/`, carregado por `arion_js` ou `arion_bundle_js`; o Service Worker fica em `frontend_src/pwa/service-worker.js` e usa a entrada reservada `__service_worker__`. Ofuscação com seed fixa mantém bundles determinísticos para as mesmas fontes/dependências. A distribuição pública `vendor/echarts/echarts.min.js` é autorizada explicitamente, sem autorizar outros scripts em `vendor`. Django Admin continua vindo do app nativo. O controle de fontes segue o ignore padrão de diretórios ocultos do Django (staging do build não é coletado).
 
-O gerenciador Windows executa build e `production_check.py --build-only` antes da parada; depois da coleta limpa executa o production-check completo antes de iniciar. O preflight não atesta coleta nem saúde. Erros informam o estado Web/Worker e exigem recuperação explícita quando não é seguro iniciar; nunca restauram MySQL automaticamente. Para a candidata `v1.4.2` já migrada, seguir a [recuperação específica](../08-releases/v1.4.2-implantacao-windows.md#recuperação-da-implantação-interrompida-em-e60a4fc).
+O gerenciador Windows executa build e `production_check.py --build-only` antes da parada; depois da coleta limpa executa o production-check completo antes de iniciar. O preflight não atesta coleta nem saúde. Erros informam o estado Web/Worker e exigem recuperação explícita quando não é seguro iniciar; nunca restauram MySQL automaticamente. Para a candidata `v1.4.2` já migrada, seguir a [recuperação específica](../08-releases/v1.4.2-implantacao-windows.md#recuperacao-da-implantacao-interrompida-em-e60a4fc).
 
-`docs/08-releases/releases.json` é a fonte única da versão para HTML, `/api/version/`, PWA, Sobre e Atualizações. Git contém **1.4.0**; a tag `v1.4.0` identifica o release de código. Consultar a revisão instalada com `git rev-parse HEAD`, a página Sobre e o endpoint de versão no domínio autorizado. A publicação de um commit posterior de documentação não regrava a tag histórica.
+`docs/08-releases/releases.json` é a fonte única da versão para HTML, `/api/version/`, PWA, Sobre e Atualizações. O catálogo ativo está em **1.4.2** (ver [nota técnica 1.4.2](../08-releases/v1.4.2.md)). Consultar a revisão instalada com `git rev-parse HEAD`, a página Sobre e o endpoint de versão no domínio autorizado. A publicação de um commit posterior de documentação não regrava tags históricas.
 
 ## Processo completo de atualização
 

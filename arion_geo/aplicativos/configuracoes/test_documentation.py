@@ -74,7 +74,7 @@ class DocumentationPortalTests(TestCase):
     def test_visual_catalog_uses_documented_source_counts_and_all_diagram_edges_resolve(self):
         catalog = DocumentationExplorer.build()
         self.assertEqual((catalog["otrs"]["external_count"], catalog["otrs"]["external_fields"]), (21, 80))
-        self.assertEqual((catalog["otrs"]["local_count"], catalog["otrs"]["local_fields"]), (3, 55))
+        self.assertEqual((catalog["otrs"]["local_count"], catalog["otrs"]["local_fields"]), (3, 56))
         self.assertEqual((catalog["cmdb"]["external_count"], catalog["cmdb"]["mapped_fields"]), (4, 65))
         self.assertEqual((catalog["cmdb"]["local_count"], catalog["cmdb"]["local_fields"]), (2, 74))
         for source in ("otrs", "cmdb"):
@@ -105,12 +105,14 @@ class DocumentationPortalTests(TestCase):
         self.assertContains(response, "ARION OPS 1.3.1")
         self.assertContains(response, "ARION OPS 1.4.0")
         self.assertContains(response, "ARION OPS 1.4.1")
+        self.assertContains(response, "ARION OPS 1.4.2")
         self.assertContains(response, "ARION OPS 1.2.0 — Identidade, Cockpit e Inteligência Operacional")
         self.assertContains(response, "data-pwa-update-version")
-        self.assertContains(response, "GEO Inteligência")
-        self.assertContains(response, 'id="release-v1.4.1"')
-        self.assertContains(response, "Vers&atilde;o carregada nesta p&aacute;gina: v1.4.1")
-        self.assertEqual(response.context["version"], "1.4.1")
+        self.assertContains(response, "Cockpit 2.0")
+        self.assertContains(response, "Claro PBroker")
+        self.assertContains(response, 'id="release-v1.4.2"')
+        self.assertContains(response, "Vers&atilde;o carregada nesta p&aacute;gina: v1.4.2")
+        self.assertEqual(response.context["version"], "1.4.2")
         self.assertEqual(response.context["current_release"]["version"], response.context["version"])
 
     def test_portal_receives_the_existing_saved_theme(self):

@@ -1,6 +1,53 @@
 {
-  "current_version": "1.4.1",
+  "current_version": "1.4.2",
   "releases": [
+    {
+      "version": "1.4.2",
+      "released_at": "2026-12-22",
+      "title": "ARION OPS 1.4.2 — Cockpit 2.0, Claro PBroker e Consolidação Operacional",
+      "summary": "Entrega do Cockpit 2.0 com navegação histórica ilimitada, busca inteligente e ledger exato de backlog (Atacado + Triagem), integração nativa Claro PBroker 1.0/1.1 em substituição controlada ao ARION Broker legado, refinamentos de Cancelamentos, Qualidade e Identidade Operacional, e endurecimento do gerenciamento Windows com portabilidade Linux/Docker.",
+      "sections": [
+        {
+          "category": "Cockpit 2.0 e Backlog Histórico",
+          "items": [
+            "Navegação histórica ilimitada por disponibilidade real dos dados (mês/ano e intervalos personalizados entre anos), mantendo série inicial legível sem bloquear períodos anteriores a 12 meses.",
+            "Busca inteligente pesquisável (estilo Mapa GEO) com facetas escopadas no backend (/api/analytics/search/) para projeto canônico, cliente contratante, operadora/ISP, UF, cidade, circuito e número do chamado.",
+            "Revisão completa do ledger de backlog histórico: Backlog final = Backlog inicial + Entradas − Saídas, com continuidade exata entre dias e meses, consolidação de NOC - ATACADO e NOC - TRIAGEM sem duplicidade e separação entre zero real, dias futuros e ausência de cobertura.",
+            "Calendário mensal com seletor de indicador (Novos, Resolvidos, Backlog ao final do dia), modal de detalhamento diário (/api/analytics/day-detail/), média diária sem divisão por dias futuros e análise compartilhada Planta CMDB × Chamados em paridade com a Dashboard."
+          ]
+        },
+        {
+          "category": "Claro PBroker (Integração Nativa)",
+          "items": [
+            "Nova integração Claro PBroker na Central de Integrações (/configuracoes/administracao/integracoes/claro-pbroker/) e painel operacional (/claro-pbroker/) sob RBAC e Data Scope (CLARO ∩ Projetos), substituindo de forma controlada o ARION Broker legado.",
+            "Cliente unificado ClaroPortalClient (Playwright com sandbox Linux não-root habilitado por padrão), persistência MySQL em claro_pbroker_* com 12 estados operacionais, proteção contra duplicidade e descarte apenas lógico auditado.",
+            "Modelo HTML oficial de abertura de chamados (homologado do Broker) com pré-visualização idêntica ao envio, destinatários/CC por projeto, aprovação humana obrigatória no modo manual e isolamento permanente de RECs simuladas.",
+            "Localização direta de chamados no OTRS via conexão MySQL somente leitura existente (sem Playwright no OTRS), registro controlado na Claro com confirmação pós-envio, integração isolada no integration_worker e importador legado idempotente com dry-run obrigatório."
+          ]
+        },
+        {
+          "category": "Cancelamentos, Qualidade e Identidade Operacional",
+          "items": [
+            "Cancelamentos passa a exibir a data efetiva de conclusão (completed_at) como referência nos processos concluídos sem data efetiva do ISP, mantendo consistência financeira em Decimal.",
+            "Consolidação de Links Estabilizados, níveis R1–R5+ e Contatos na Qualidade Operacional, além da Central de Revisão de Não Identificados em /base/nao-identificados/."
+          ]
+        },
+        {
+          "category": "Segurança, Windows e Portabilidade Linux",
+          "items": [
+            "Consolidação do Gerenciador Windows 2.0 (start/stop/restart/status/manage/production-check/ARION-OPS.bat), correção das duas asserções defasadas do supervisor em test_worker.py e validação independente de Cloudflare.",
+            "Portabilidade de segredos preparada para Linux/Docker via FernetEnvSecretProtector (ARION_CREDENTIAL_KEY) preservando WindowsDPAPISecretProtector no Windows, além de .env.example completo, .dockerignore e .gitignore endurecidos."
+          ]
+        },
+        {
+          "category": "Banco de Dados e Pendências de Homologação Real",
+          "items": [
+            "Migrations aditivas compatíveis com MySQL 8.4+: integracoes.0022–0026, configuracoes.0013, qualidade.0017–0018 e claro_pbroker.0001_initial (nenhuma migração destrutiva; não repetir 0025 nem backfills concluídos).",
+            "Ativação real do Claro PBroker (login no Portal Claro, envio SMTP real, correlação OTRS produtiva e registro real na Claro) e eventual carga histórica do SQLite legado permanecem desabilitados por padrão até homologação autorizada em janela dedicada."
+          ]
+        }
+      ]
+    },
     {
       "version": "1.4.1",
       "released_at": "2026-11-13",

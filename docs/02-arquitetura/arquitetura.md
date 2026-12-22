@@ -61,6 +61,7 @@ O banco local acumula três papéis complementares: armazenamento dos dados pró
 | `rankings` | Analytics | Rankings e exportações | Sem model de domínio próprio | `services.py`, `performance.py`, `exports.py` |
 | `relatorios` | Operacional e analítico | Importação privada e tratativa de Claro Multas | `PenaltyCompetence`, `PenaltySourceRow`, `PenaltyTreatmentRow` e modelos de auditoria financeira | services de importação, cálculo, tratamento e enriquecimento |
 | `qualidade` | Operacional e analítico | Ordens de Qualidade, carteira derivada de links e análise de recorrência | `QualityOrder`, `QualityOccurrence`, `QualityTicket`, `QualityMonitoringCycle`, `QualityContact`, `QualityAuditEvent` | `QualityDataScopeService`, serviços das filas, OQ, ocorrência, RREIP e dashboard |
+| `claro_pbroker` | Automação e integração | Coleta, triagem, e-mail oficial de tratativa, localização OTRS RO e registro controlado na Claro | `ClaroPBrokerRecord`, `ClaroPBrokerProjectAlias`, `ClaroPBrokerEmailConfig`, `ClaroPBrokerEmailDispatch`, `ClaroPBrokerEvent`, `ClaroPBrokerJobRequest` | `ClaroPortalClient`, `ClaroPBrokerWorkflowService`, `OTRSReadOnlyClient.find_pbroker_tickets`, fila no `integration_worker` |
 | `ari` | Produto | Conversas e artefatos em modo Preview | `AriConversation`, `AriMessage`, `AriAttachment`, `AriArtifact` | services de conversa, simulação e arquivos |
 
 Os diretórios `projetos` e `importacoes` permanecem no repositório apenas por compatibilidade histórica e não integram `INSTALLED_APPS`. O diretório técnico do projeto Django chama-se `arion_geo/` para preservar estabilidade de imports, migrations, scripts de supervisão e pipeline de build.
@@ -157,6 +158,7 @@ Dashboard, filas de Links Prioritários, OQs, monitoramento RREIP, diretório de
 | Administração e acesso | User, Group, Permission, escopos, preferências, integrações e auditoria | Formulários administrativos e services correspondentes | Não |
 | Central de Relatórios | Linhas importadas e dados locais de OTRS/CMDB sob enriquecimento explícito | Tratativas, pausas, overrides, decisões e auditoria locais | Somente na ação administrativa explícita de enriquecimento; nunca em request de leitura |
 | Qualidade Operacional | OQs, ocorrências, ciclos e snapshots; espelhos locais CMDB/OTRS | OQs, referências, ciclos RREIP, contatos e eventos locais | Não |
+| Claro PBroker | RECs `claro_pbroker_*`, histórico de eventos, dispatches de e-mail e fila de jobs | RECs, aprovações, envios simulados/controlados, eventos e auditoria | Somente via Worker/ação explícita quando autorizado (`allow_real_external=True`); OTRS estritamente somente leitura |
 | ARI I.A | Conversas, mensagens, anexos e artefatos locais | Services ARI e storage privado associado | Não |
 
 Consulte também [Dashboard](..\05-funcionalidades\dashboard.md), [Cockpit](..\05-funcionalidades\cockpit.md), [Mapa](..\05-funcionalidades\mapa.md), [Rankings](..\05-funcionalidades\rankings.md), [Base](..\05-funcionalidades\base.md), [Chamados](..\05-funcionalidades\chamados.md) e [Qualidade Operacional](..\05-funcionalidades\qualidade.md).
