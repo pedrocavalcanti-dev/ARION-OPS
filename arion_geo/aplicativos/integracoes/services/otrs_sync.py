@@ -613,10 +613,7 @@ class OTRSSyncService:
                 OTRSTicketConfigItem.objects.filter(pk__in=stale_ids).update(is_present_in_source=False)
         return {"found": found_count, "processed": len(relations), "created": created, "updated": updated, "unchanged": unchanged, "stale": len(stale_ids), "failed": 0, "unresolved_link": sum(1 for row in relations if normalized_name(row["config_item_id"]) not in links_by_ci)}
 
-    def run(self, queue_name="NOC - ATACADO", *, queue_names=None, apply=False, changed_since=None, safety_window=120, ticket_ids=None):
-        started = time.perf_counter()
-        queries_before = getattr(self.client, "select_queries_count", 0)
-        self._discover()
+    def run(self, queue_name="NOC - ATACADO", *, queue_names=None, apply=False, changed_since=None, safety_window=120, ticket_ids=None, last_full_success_at=None, force_full_fetch=False):
         if queue_names is not None:
             requested_queue_names = tuple(queue_names)
         elif isinstance(queue_name, str):
@@ -626,6 +623,24 @@ class OTRSSyncService:
         requested_queue_names = tuple(dict.fromkeys(clean(name) for name in requested_queue_names if clean(name)))
         if not requested_queue_names:
             raise ValueError("Informe ao menos uma fila OTRS para sincronizar.")
+
+        if hasattr(self.client, "ticket_search") and hasattr(self.client, "ticket_get"):
+            from .otrs_api_sync import run_otrs_api_sync
+
+            return run_otrs_api_sync(
+                self,
+                requested_queue_names=requested_queue_names,
+                apply=apply,
+                changed_since=changed_since,
+                safety_window=safety_window,
+                ticket_ids=ticket_ids,
+                last_full_success_at=last_full_success_at,
+                force_full_fetch=force_full_fetch,
+            )
+
+        started = time.perf_counter()
+        queries_before = getattr(self.client, "select_queries_count", 0)
+        self._discover()
 
         queues = [self._queue(name) for name in requested_queue_names]
         queue_ids = tuple(queue_id for queue_id, _name in queues)

@@ -231,129 +231,64 @@ class IntegrationConfigurationTests(TestCase):
             password.assert_called_once()
             test_connection.assert_called_once()
 
-    @override_settings(OTRS_LEGACY_NO_TLS_HOST="200.174.198.133")
-    def test_otrs_configuration_form_remote_requires_tls_or_explicit_opt_in_for_authorized_host(self):
-        # 1. Remote host + use_tls=False + allow_insecure_remote=False -> invalid
-        insecure_form = OTRSConfigurationForm(data={
-            "host": "200.174.198.133", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "p", "timeout": 10,
-            "use_tls": False, "allow_insecure_remote": False,
+    def test_otrs_configuration_form_requires_https_and_validates_batches(self):
+        invalid_http = OTRSConfigurationForm(data={
+            "base_url": "http://suporte.example/Webservice",
+            "username": "reader", "password": "p", "timeout": 20,
+            "verify_tls": True, "batch_size": 50,
         })
-        self.assertFalse(insecure_form.is_valid())
-        self.assertIn("use_tls", insecure_form.errors)
+        self.assertFalse(invalid_http.is_valid())
+        self.assertIn("base_url", invalid_http.errors)
 
-        unauthorized_host_form = OTRSConfigurationForm(data={
-            "host": "db.other.example", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "p", "timeout": 10,
-            "use_tls": False, "allow_insecure_remote": True,
+        valid_https = OTRSConfigurationForm(data={
+            "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+            "username": "reader", "password": "p", "timeout": 20,
+            "verify_tls": True, "batch_size": 50, "otrs_batch_size": 50, "otrs_history_batch_size": 30,
         })
-        self.assertFalse(unauthorized_host_form.is_valid())
-        self.assertIn("allow_insecure_remote", unauthorized_host_form.errors)
-
-        # 2. Remote host + use_tls=False + allow_insecure_remote=True -> valid
-        opt_in_form = OTRSConfigurationForm(data={
-            "host": "200.174.198.133", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "p", "timeout": 10,
-            "use_tls": False, "allow_insecure_remote": True,
-        })
-        self.assertTrue(opt_in_form.is_valid())
-        self.assertFalse(opt_in_form.cleaned_data["use_tls"])
-        self.assertTrue(opt_in_form.cleaned_data["allow_insecure_remote"])
-
-        # 3. Remote host + use_tls=True + allow_insecure_remote=False -> valid
-        secure_form = OTRSConfigurationForm(data={
-            "host": "200.174.198.133", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "p", "timeout": 10,
-            "use_tls": True, "allow_insecure_remote": False,
-        })
-        self.assertTrue(secure_form.is_valid())
-
-        # 4. Loopback host + use_tls=False -> valid
-        loopback_form = OTRSConfigurationForm(data={
-            "host": "127.0.0.1", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "p", "timeout": 10,
-            "use_tls": False, "allow_insecure_remote": False,
-        })
-        self.assertTrue(loopback_form.is_valid())
+        self.assertTrue(valid_https.is_valid())
+        self.assertEqual(valid_https.cleaned_data["otrs_batch_size"], 50)
 
     @patch("aplicativos.integracoes.clients.factory.get_secret_protector")
     def test_otrs_client_receives_decrypted_plaintext_and_normalized_connection_options(self, get_protector):
         get_protector.return_value = self.protector
-        integration = Integration.objects.create(
-            key="otrs", name="OTRS MySQL", kind="MySQL", username="otrs-reader",
+        Integration.objects.create(
+            key="cmdb", name="ServiceUp — CMDB e OTRS", kind="API REST", username="otrs-reader",
             secret_ciphertext=self.protector.protect("a-private-password"),
-            config={"host": "200.174.198.133", "port": "3306", "database": "otrs", "timeout": 10},
+            config={"base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice", "timeout": 20, "verify_tls": True, "batch_size": 50},
         )
+        integration = Integration.objects.create(key="otrs", name="ServiceUp — OTRS", kind="API REST")
 
         from .views import _otrs_client
         client = _otrs_client(integration)
 
-        self.assertEqual(client.host, "200.174.198.133")
-        self.assertEqual(client.port, 3306)
-        self.assertIs(type(client.port), int)
-        self.assertEqual(client.database, "otrs")
+        self.assertEqual(client.base_url, "https://suporte.example/otrs/nph-genericinterface.pl/Webservice")
         self.assertEqual(client.username, "otrs-reader")
         self.assertEqual(client.password, "a-private-password")
         self.assertIs(type(client.password), str)
-        self.assertEqual(client.timeout, 10)
-        self.assertTrue(client.use_tls)
-        self.assertTrue(client.ssl_verify)
-        self.assertFalse(client.allow_insecure_remote)
-        self.assertEqual(client.ssl_ca, "")
+        self.assertEqual(client.timeout, 20)
+        self.assertTrue(client.verify_tls)
+        self.assertEqual(client.batch_size, 50)
 
     @patch("aplicativos.integracoes.clients.factory.get_secret_protector")
-    @override_settings(OTRS_LEGACY_NO_TLS_HOST="200.174.198.133")
     def test_otrs_factory_preserves_tls_policy_with_legacy_null_config_fields(self, get_protector):
         get_protector.return_value = self.protector
         integration = Integration.objects.create(
-            key="otrs", name="OTRS MySQL", kind="MySQL", username="otrs-reader",
+            key="cmdb", name="ServiceUp — CMDB e OTRS", kind="API REST", username="otrs-reader",
             secret_ciphertext=self.protector.protect("a-private-password"),
             config={
-                "host": "200.174.198.133",
-                "port": 3306,
-                "database": "",
-                "timeout": 10,
-                "use_tls": None,
-                "ssl_ca": None,
-                "ssl_verify": None,
+                "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+                "timeout": None,
+                "verify_tls": None,
+                "batch_size": None,
             },
         )
 
         from .views import _otrs_client
         client = _otrs_client(integration)
 
-        self.assertTrue(client.use_tls)
-        self.assertTrue(client.ssl_verify)
-        self.assertFalse(client.allow_insecure_remote)
-        self.assertEqual(client.ssl_ca, "")
-        self.assertIsNotNone(client._build_ssl_context())
-
-        integration.config["ssl_verify"] = False
-        client_unverified = _otrs_client(integration)
-        self.assertFalse(client_unverified.ssl_verify)
-        with self.assertRaises(OTRSTLSRequiredError):
-            client_unverified._build_ssl_context()
-
-        integration.config["ssl_verify"] = True
-        integration.config["use_tls"] = False
-        client_no_tls = _otrs_client(integration)
-        self.assertFalse(client_no_tls.use_tls)
-        self.assertFalse(client_no_tls.allow_insecure_remote)
-        with self.assertRaises(OTRSTLSRequiredError):
-            client_no_tls._build_ssl_context()
-
-        integration.config["allow_insecure_remote"] = True
-        client_legacy_allowed = _otrs_client(integration)
-        self.assertFalse(client_legacy_allowed.use_tls)
-        self.assertTrue(client_legacy_allowed.allow_insecure_remote)
-        with self.assertLogs("aplicativos.integracoes.clients.otrs", level="WARNING") as captured:
-            self.assertIsNone(client_legacy_allowed._build_ssl_context())
-        self.assertIn(
-            "OTRS remoto usando transporte MySQL sem TLS por configuração explícita de compatibilidade legada.",
-            " ".join(captured.output),
-        )
-        self.assertNotIn("a-private-password", " ".join(captured.output))
-        self.assertNotIn("otrs-reader", " ".join(captured.output))
+        self.assertTrue(client.verify_tls)
+        self.assertEqual(client.timeout, 20)
+        self.assertEqual(client.batch_size, 50)
 
     @patch("aplicativos.integracoes.management.commands.sincronizar_otrs._otrs_client")
     def test_sincronizar_otrs_reports_sanitized_tls_diagnostic_on_discovery_failure(self, client_factory):
@@ -436,15 +371,14 @@ class IntegrationConfigurationTests(TestCase):
         self.client.post(reverse("configuracoes:integracoes:save-config", args=["cmdb"]), data)
         integration.refresh_from_db()
         self.assertEqual(self.protector.unprotect(integration.secret_ciphertext), "replacement")
-        with patch("aplicativos.integracoes.views.get_secret_protector", return_value=self.protector):
+        with patch("aplicativos.integracoes.clients.factory.get_secret_protector", return_value=self.protector):
             from aplicativos.integracoes.views import _cmdb_client
             client = _cmdb_client(integration)
         self.assertEqual(client.username, "new-user")
         self.assertEqual(client.password, "replacement")
 
-    @override_settings(OTRS_LEGACY_NO_TLS_HOST="200.174.198.133")
     @patch("aplicativos.integracoes.views.get_secret_protector")
-    def test_save_otrs_configuration_preserves_allow_insecure_remote_and_databases(self, get_protector):
+    def test_save_otrs_configuration_unifies_serviceup_and_scrubs_legacy_sql(self, get_protector):
         get_protector.return_value = self.protector
         integration = Integration.objects.create(
             key="otrs", name="OTRS MySQL", kind="MySQL", username="otrs-reader",
@@ -454,16 +388,17 @@ class IntegrationConfigurationTests(TestCase):
         )
 
         response = self.client.post(reverse("configuracoes:integracoes:save-config", args=["otrs"]), {
-            "host": "200.174.198.133", "port": 3306, "database": "otrs",
-            "username": "otrs-reader", "password": "", "timeout": 10,
-            "use_tls": False, "allow_insecure_remote": "on",
+            "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+            "username": "serviceup-reader", "password": "secret", "timeout": 20,
+            "verify_tls": "on", "batch_size": 50, "otrs_batch_size": 50, "otrs_history_batch_size": 30,
         })
         self.assertEqual(response.status_code, 302)
         integration.refresh_from_db()
-        self.assertFalse(integration.config["use_tls"])
-        self.assertTrue(integration.config["allow_insecure_remote"])
-        # Preserves accessible databases because host and user remained unchanged
-        self.assertEqual(integration.accessible_databases, ["information_schema", "otrs"])
+        cmdb = Integration.objects.get(key=Integration.Key.CMDB)
+        self.assertEqual(cmdb.config["base_url"], "https://suporte.example/otrs/nph-genericinterface.pl/Webservice")
+        self.assertEqual(integration.accessible_databases, [])
+        self.assertNotIn("host", integration.config)
+        self.assertEqual(integration.config.get("transport"), "serviceup_api")
 
     @patch("aplicativos.integracoes.views.get_secret_protector")
     def test_storage_failure_is_safe_and_does_not_save_plaintext(self, get_protector):
@@ -511,15 +446,13 @@ class IntegrationConfigurationTests(TestCase):
         )
         home = self.client.get(reverse("configuracoes:integrations"))
         self.assertEqual(home.status_code, 200)
-        self.assertContains(home, "NOC - ATACADO")
         self.assertContains(home, "Central de Integrações")
         self.assertContains(home, "Voltar para Configura&ccedil;&otilde;es")
         self.assertContains(home, "Pesquisar integração")
         self.assertNotContains(home, 'class="settings-sidebar"')
-        self.assertContains(home, "CMDB ServiceUp")
+        self.assertContains(home, "ServiceUp — CMDB e OTRS")
         self.assertContains(home, "Banco Arion")
         self.assertContains(home, "Espelhos operacionais locais")
-        self.assertContains(home, "Registros processados")
         self.assertContains(home, "Configura")
         self.assertContains(home, "Diagn")
         self.assertNotContains(home, "DO-NOT-RENDER-INTEGRATION-SECRET")
@@ -553,27 +486,11 @@ class IntegrationConfigurationTests(TestCase):
         self.assertEqual(response.context["otrs_tickets"], 3)
         self.assertEqual(response.context["otrs_open"], 2)
 
-    @patch("aplicativos.integracoes.views._otrs_client")
-    @patch("aplicativos.integracoes.views.get_secret_protector")
-    def test_schema_explorer_renders_metadata_and_sanitized_sample(self, get_protector, client_factory):
-        get_protector.return_value = self.protector
-        integration = Integration.objects.create(key="otrs", name="OTRS MySQL", kind="MySQL", username="reader", secret_ciphertext=self.protector.protect("password"), config={"host": "db.example", "port": 3306, "database": "otrs", "timeout": 10})
-        fake = Mock()
-        fake.list_tables.return_value = [{"name": "users", "type": "BASE TABLE", "estimated_rows": 7}]
-        fake.get_table_schema.return_value = [{"column": "pw", "type": "varchar(64)", "nullable": "NO", "key": "", "default": None, "extra": ""}]
-        fake.get_table_indexes.return_value = [{"name": "PRIMARY", "unique": True, "sequence": 1, "column": "id", "type": "BTREE"}]
-        fake.get_foreign_keys.return_value = []
-        fake.get_sample_rows.return_value = [{"id": 1, "pw": "••••••"}]
-        client_factory.return_value = fake
-
+    def test_schema_explorer_redirects_after_legacy_sql_decommission(self):
         schema = self.client.get(reverse("configuracoes:integracoes:otrs-schema"))
-        self.assertEqual(schema.status_code, 200)
-        self.assertContains(schema, "users")
+        self.assertEqual(schema.status_code, 302)
         detail = self.client.get(reverse("configuracoes:integracoes:otrs-table", args=["users"]))
-        self.assertEqual(detail.status_code, 200)
-        self.assertContains(detail, "Amostra sanitizada")
-        self.assertContains(detail, "••••••")
-        self.assertNotContains(detail, "password")
+        self.assertEqual(detail.status_code, 302)
 
     def test_integrations_document_is_registered_in_the_documentation_portal(self):
         from aplicativos.configuracoes.documentation import DocumentationService
@@ -604,12 +521,11 @@ class IntegrationConfigurationTests(TestCase):
     @patch("aplicativos.integracoes.views._otrs_client")
     def test_otrs_test_connection_runs_even_when_integration_is_disabled(self, client_factory):
         integration = Integration.objects.create(
-            key="otrs", name="OTRS MySQL", kind="MySQL", username="reader",
-            secret_ciphertext=self.protector.protect("secret"),
-            config={"host": "db.example", "port": 3306, "database": "otrs"}, enabled=False,
+            key="otrs", name="ServiceUp — OTRS", kind="API REST", enabled=False,
         )
-        client_factory.return_value.test_connection.return_value = True
-        client_factory.return_value.list_databases.return_value = ["otrs"]
+        client_factory.return_value.test_otrs_connection.return_value = {
+            "ok": True, "operations": ["GenericTicketConnectorREST/Session", "GenericTicketConnectorREST/TicketSearch"],
+        }
 
         response = self.client.post(reverse("configuracoes:integracoes:otrs-test"))
 
@@ -620,28 +536,21 @@ class IntegrationConfigurationTests(TestCase):
         self.assertFalse(integration.enabled)
         self.assertEqual(integration.status, Integration.Status.CONNECTED)
         self.assertEqual(integration.connection_status_display, "Disponível")
-        self.assertEqual(integration.accessible_databases, ["otrs"])
 
     @patch("aplicativos.integracoes.views._otrs_client")
-    def test_otrs_test_connection_with_opt_in_legacy_remote(self, client_factory):
+    def test_otrs_test_connection_via_serviceup_api(self, client_factory):
         integration = Integration.objects.create(
-            key="otrs", name="OTRS MySQL", kind="MySQL", username="reader",
-            secret_ciphertext=self.protector.protect("secret"),
-            config={
-                "host": "200.174.198.133", "port": 3306, "database": "otrs",
-                "use_tls": False, "allow_insecure_remote": True,
-            },
-            enabled=True,
+            key="otrs", name="ServiceUp — OTRS", kind="API REST", enabled=True,
         )
-        client_factory.return_value.test_connection.return_value = True
-        client_factory.return_value.list_databases.return_value = ["information_schema", "otrs"]
+        client_factory.return_value.test_otrs_connection.return_value = {
+            "ok": True, "operations": ["GenericTicketConnectorREST/Session"],
+        }
 
         response = self.client.post(reverse("configuracoes:integracoes:otrs-test"))
         self.assertEqual(response.status_code, 302)
         integration.refresh_from_db()
         self.assertEqual(integration.status, Integration.Status.CONNECTED)
         self.assertEqual(integration.connection_status_display, "Disponível")
-        self.assertEqual(integration.accessible_databases, ["information_schema", "otrs"])
 
     def test_runtime_sync_heals_integration_status_and_updates_last_read(self):
         stale_date = timezone.now() - timedelta(days=7)
@@ -680,7 +589,7 @@ class IntegrationConfigurationTests(TestCase):
             key="otrs", name="OTRS MySQL", kind="MySQL", username="reader",
             secret_ciphertext=self.protector.protect("secret"), config={"host": "db.example"},
         )
-        client_factory.return_value.test_connection.side_effect = OTRSAuthenticationError(
+        client_factory.return_value.test_otrs_connection.side_effect = OTRSAuthenticationError(
             "Access denied; password=must-not-leak",
         )
 

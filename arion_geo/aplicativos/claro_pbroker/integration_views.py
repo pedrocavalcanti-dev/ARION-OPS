@@ -12,7 +12,12 @@ from django.views.decorators.http import require_GET, require_POST
 
 from aplicativos.auditoria.services import AuditService
 from aplicativos.configuracoes.access_control import is_system_admin
-from aplicativos.integracoes.models import Integration, IntegrationRun, IntegrationSyncState
+from aplicativos.integracoes.models import (
+    ExternalAPIIntegration,
+    Integration,
+    IntegrationRun,
+    IntegrationSyncState,
+)
 from aplicativos.integracoes.services.errors import IntegrationError
 from aplicativos.integracoes.services.secrets import get_secret_protector
 
@@ -55,9 +60,13 @@ FAILURE_STATES = (
 )
 
 
-def _require_perm(request, perm: str):
-    if not request.user.has_perm(perm):
+def _require_any_perm(request, *perms: str):
+    if not any(request.user.has_perm(p) for p in perms):
         raise PermissionDenied
+
+
+def _simulated_q() -> Q:
+    return Q(legacy_source="simulation") | Q(rec_id__istartswith="SIM-")
 
 
 def claro_pbroker_card_summary(user) -> dict:
@@ -66,10 +75,13 @@ def claro_pbroker_card_summary(user) -> dict:
     cfg = effective_claro_pbroker_config(integration)
     sync_state = IntegrationSyncState.objects.filter(key=SYNC_STATE_KEY).first()
     worker = worker_health_summary()
-    scoped = scope_pbroker_queryset(user)
+    scoped_all = scope_pbroker_queryset(user)
+    simulated_count = scoped_all.filter(_simulated_q()).count()
+    scoped = scoped_all if cfg["simulation_mode"] else scoped_all.exclude(_simulated_q())
     counts = scoped.aggregate(
         total=Count("pk"),
         pending=Count("pk", filter=Q(state__in=PENDING_STATES, is_historical_import=False)),
+        blocked=Count("pk", filter=Q(state=ClaroPBrokerState.BLOCKED_DESIGNATION, is_historical_import=False)),
         failures=Count("pk", filter=Q(state__in=FAILURE_STATES, is_historical_import=False)),
         registered=Count("pk", filter=Q(state=ClaroPBrokerState.REGISTERED)),
     )
@@ -88,7 +100,9 @@ def claro_pbroker_card_summary(user) -> dict:
         "sync_state": sync_state,
         "worker": worker,
         "total_recs": counts["total"] or 0,
+        "simulated_recs": simulated_count,
         "pending_recs": counts["pending"] or 0,
+        "blocked_recs": counts["blocked"] or 0,
         "failure_recs": counts["failures"] or 0,
         "registered_recs": counts["registered"] or 0,
         "last_error": last_error,
@@ -96,6 +110,22 @@ def claro_pbroker_card_summary(user) -> dict:
         "availability_label": integration.connection_status_display,
         "running_job": ClaroPBrokerJobRequest.objects.filter(status=ClaroPBrokerJobRequest.Status.RUNNING).exists(),
     }
+
+
+def _form_error_summary(form) -> list[dict]:
+    if not form or not form.errors:
+        return []
+    items = []
+    for field_name, errors in form.errors.items():
+        if field_name == "__all__":
+            label = "Configuração"
+        elif field_name in form.fields:
+            label = str(form.fields[field_name].label or field_name)
+        else:
+            label = str(field_name)
+        for error in errors:
+            items.append({"field": field_name, "label": label, "message": str(error)})
+    return items
 
 
 def _detail_context(request, *, active_tab="overview", form=None):
@@ -112,7 +142,8 @@ def _detail_context(request, *, active_tab="overview", form=None):
             }
         )
     email_configs = list(ClaroPBrokerEmailConfig.objects.order_by("project_code"))
-    scoped = scope_pbroker_queryset(request.user)
+    scoped_all = scope_pbroker_queryset(request.user)
+    scoped = scoped_all if cfg["simulation_mode"] else scoped_all.exclude(_simulated_q())
     pending_records = list(
         scoped.filter(state__in=PENDING_STATES, is_historical_import=False).order_by("-collected_at")[:15]
     )
@@ -121,6 +152,9 @@ def _detail_context(request, *, active_tab="overview", form=None):
     )
     runs = list(integration.runs.select_related("triggered_by")[:12])
     jobs = list(ClaroPBrokerJobRequest.objects.select_related("requested_by", "target_record")[:12])
+    brevo = ExternalAPIIntegration.objects.filter(provider=ExternalAPIIntegration.Provider.BREVO).first()
+    brevo_cfg = (brevo.config or {}) if brevo else {}
+    brevo_smtp_ready = bool(brevo and brevo.smtp_secret_ciphertext and brevo_cfg.get("smtp_login"))
     return {
         "active_section": "integrations",
         "is_access_admin": is_system_admin(request.user),
@@ -129,6 +163,7 @@ def _detail_context(request, *, active_tab="overview", form=None):
         "pbroker": summary,
         "cfg": cfg,
         "form": form,
+        "form_error_summary": _form_error_summary(form),
         "email_configs": email_configs,
         "pending_records": pending_records,
         "failure_records": failure_records,
@@ -137,9 +172,12 @@ def _detail_context(request, *, active_tab="overview", form=None):
         "active_tab": active_tab,
         "env_notice": claro_pbroker_env_notice(),
         "smtp_password_configured": custom_smtp_password_configured(),
-        "can_manage": request.user.has_perm("configuracoes.manage_integrations"),
-        "can_run": request.user.has_perm("configuracoes.run_integrations"),
-        "can_view_recs": request.user.has_perm("claro_pbroker.view_pbroker_recs"),
+        "brevo_smtp_ready": brevo_smtp_ready,
+        "brevo_smtp_login": str(brevo_cfg.get("smtp_login") or ""),
+        "brevo_sender_email": str(brevo_cfg.get("sender_email") or ""),
+        "can_manage": request.user.has_perm("configuracoes.manage_integrations") or request.user.has_perm("claro_pbroker.manage_pbroker_config"),
+        "can_run": request.user.has_perm("configuracoes.run_integrations") or request.user.has_perm("claro_pbroker.collect_pbroker_recs"),
+        "can_view_recs": request.user.has_perm("claro_pbroker.view_pbroker_recs") or request.user.has_perm("claro_pbroker.access_pbroker_panel"),
         "can_operate_recs": request.user.has_perm("claro_pbroker.operate_pbroker_recs"),
     }
 
@@ -147,7 +185,7 @@ def _detail_context(request, *, active_tab="overview", form=None):
 @login_required
 @require_GET
 def claro_pbroker_detail(request):
-    _require_perm(request, "configuracoes.view_integrations")
+    _require_any_perm(request, "configuracoes.view_integrations", "claro_pbroker.manage_pbroker_config")
     tab = request.GET.get("tab", "overview")
     if tab not in {"overview", "configuration", "diagnostics", "operation"}:
         tab = "overview"
@@ -157,10 +195,11 @@ def claro_pbroker_detail(request):
 @login_required
 @require_POST
 def claro_pbroker_save(request):
-    _require_perm(request, "configuracoes.manage_integrations")
+    _require_any_perm(request, "configuracoes.manage_integrations", "claro_pbroker.manage_pbroker_config")
     integration = get_claro_pbroker_integration()
     form = ClaroPBrokerConfigurationForm(request.POST)
     if not form.is_valid():
+        messages.error(request, "Não foi possível salvar a configuração do Claro PBroker. Revise os campos destacados.")
         return render(
             request,
             "integracoes/claro_pbroker.html",
@@ -206,13 +245,13 @@ def claro_pbroker_save(request):
         },
     )
     messages.success(request, "Configuração do Claro PBroker salva com segurança.")
-    return redirect("configuracoes:integracoes:claro-pbroker")
+    return redirect(f"{redirect('configuracoes:integracoes:claro-pbroker').url}?tab=configuration")
 
 
 @login_required
 @require_POST
 def claro_pbroker_save_recipient(request):
-    _require_perm(request, "configuracoes.manage_integrations")
+    _require_any_perm(request, "configuracoes.manage_integrations", "claro_pbroker.manage_pbroker_config")
     form = ClaroPBrokerProjectEmailForm(request.POST)
     if not form.is_valid():
         messages.error(request, "Revise os e-mails informados para o projeto.")
@@ -252,8 +291,8 @@ def claro_pbroker_save_recipient(request):
 @login_required
 @require_POST
 def claro_pbroker_test(request):
-    _require_perm(request, "configuracoes.view_integrations")
-    _require_perm(request, "configuracoes.run_integrations")
+    _require_any_perm(request, "configuracoes.view_integrations", "claro_pbroker.manage_pbroker_config")
+    _require_any_perm(request, "configuracoes.run_integrations", "claro_pbroker.collect_pbroker_recs")
     integration = get_claro_pbroker_integration()
     run = IntegrationRun.objects.create(
         integration=integration,
@@ -319,7 +358,7 @@ def claro_pbroker_test(request):
 @login_required
 @require_POST
 def claro_pbroker_toggle_pause(request):
-    _require_perm(request, "configuracoes.manage_integrations")
+    _require_any_perm(request, "configuracoes.manage_integrations", "claro_pbroker.manage_pbroker_config")
     integration = get_claro_pbroker_integration()
     cfg = effective_claro_pbroker_config(integration)
     cfg["paused"] = not cfg["paused"]
@@ -348,7 +387,7 @@ def claro_pbroker_toggle_pause(request):
 @login_required
 @require_POST
 def claro_pbroker_enqueue(request):
-    _require_perm(request, "configuracoes.run_integrations")
+    _require_any_perm(request, "configuracoes.run_integrations", "claro_pbroker.collect_pbroker_recs")
     integration = get_claro_pbroker_integration()
     cfg = effective_claro_pbroker_config(integration)
     if cfg["paused"]:
@@ -378,7 +417,7 @@ def claro_pbroker_enqueue(request):
 @login_required
 @require_POST
 def claro_pbroker_remove_credentials(request):
-    _require_perm(request, "configuracoes.manage_integrations")
+    _require_any_perm(request, "configuracoes.manage_integrations", "claro_pbroker.manage_pbroker_config")
     if request.POST.get("confirm") != "yes":
         messages.error(request, "Confirme a remoção das credenciais.")
         return redirect(f"{redirect('configuracoes:integracoes:claro-pbroker').url}?tab=configuration")

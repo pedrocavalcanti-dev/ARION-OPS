@@ -18,6 +18,16 @@ CANCELLATION_QUEUE_NAMES = (
 
 COCKPIT_QUEUE_NAMES = (*NOC_QUEUE_NAMES, *CANCELLATION_QUEUE_NAMES)
 
+# Confirmed official QueueIDs in ServiceUp / OTRS for the five monitored queues.
+KNOWN_QUEUE_IDS = {
+    NOC_QUEUE_NAME: 107,
+    TRIAGE_QUEUE_NAME: 181,
+    CANCELLATION_REQUEST_QUEUE_NAME: 164,
+    EQUIPMENT_REMOVAL_QUEUE_NAME: 165,
+    PAYMENT_PENDING_QUEUE_NAME: 168,
+}
+KNOWN_QUEUE_NAMES_BY_ID = {queue_id: name for name, queue_id in KNOWN_QUEUE_IDS.items()}
+
 # These criteria were read from the OTRS KPI definitions (kpi.search), not
 # inferred from ticket titles. Treatment shares the request queue and is
 # separated by the saved profile's StateIDs.

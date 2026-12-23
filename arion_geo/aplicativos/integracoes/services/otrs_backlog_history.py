@@ -84,12 +84,184 @@ def reconstruct_ticket(ticket, events, *, queue_id, through):
     return result
 
 
-def read_history(client):
-    """Capture a consistent source transaction, including tickets that left NOC.
+def _read_history_api(client, *, existing_coverage=None, safety_window=300):
+    """Reconstruct NOC backlog intervals via ServiceUp GenericInterface API.
 
-    Only IDs, state/queue snapshots, dates and the one classification field are
-    selected. No titles, articles, authors, attachments or other dynamic values.
+    When existing_coverage is present, performs an exact incremental update:
+    - Preserves immutable historical intervals for closed/exited tickets untouched
+      since existing_coverage.through.
+    - Re-fetches and reconstructs all tickets modified since (through - safety_window),
+      all tickets with an active/unknown tail interval reaching existing_coverage.through,
+      and any NOC tickets missing from existing_coverage.
+    When existing_coverage is absent, performs a full NOC reconstruction via API.
     """
+    from datetime import timedelta
+    from ..models import OTRSTicket
+    from ..otrs_queues import KNOWN_QUEUE_IDS
+    from .otrs_api_sync import (
+        FULL_SEARCH_LIMIT,
+        _dynamic_field_map,
+        _df_scalar,
+        _number,
+        _otrs_local_naive_str,
+        learn_dimensions_from_local_and_api,
+    )
+
+    through = timezone.now()
+    queue_ids = tuple(KNOWN_QUEUE_IDS[name] for name in NOC_QUEUE_NAMES)
+    queue_names = {KNOWN_QUEUE_IDS[name]: name for name in NOC_QUEUE_NAMES}
+
+    noc_current_ids = set()
+    for qname in NOC_QUEUE_NAMES:
+        found = client.ticket_search({
+            "Queues": [qname],
+            "ArchiveFlags": ["y", "n"],
+            "Limit": FULL_SEARCH_LIMIT,
+        })
+        if len(found) >= FULL_SEARCH_LIMIT:
+            raise ValueError("Busca histórica NOC atingiu o limite máximo; cobertura anterior preservada.")
+        noc_current_ids.update(found)
+    if not noc_current_ids:
+        raise ValueError("População histórica NOC vazia; cobertura anterior preservada.")
+
+    # Decide incremental vs full rebuild
+    if existing_coverage is not None and existing_coverage.through is not None:
+        old_through = existing_coverage.through
+        since_str = _otrs_local_naive_str(old_through - timedelta(seconds=safety_window))
+        changed_ids = set(client.ticket_search({
+            "TicketChangeTimeNewerDate": since_str,
+            "Limit": 10000,
+        }))
+        if len(changed_ids) >= 10000:
+            raise ValueError("Delta histórico de backlog excedeu limite; cobertura anterior preservada.")
+
+        # Any ticket whose interval touched old_through must be re-evaluated up to new `through`.
+        tail_ids = set(
+            existing_coverage.intervals.filter(ended_at__gte=old_through - timedelta(seconds=1))
+            .values_list("ticket_external_id", flat=True)
+            .distinct()
+        )
+        known_in_coverage = set(
+            existing_coverage.intervals.values_list("ticket_external_id", flat=True).distinct()
+        )
+        known_local_support = set(
+            OTRSTicket.objects.filter(has_support_history=True).values_list("external_id", flat=True)
+        )
+        # Only tickets newly added since old_through or not in local mirror yet
+        newly_created_noc = noc_current_ids - known_local_support
+        # Check changed tickets: keep those in NOC queues, in coverage, in local support, or tail_ids
+        candidate_ids = sorted(tail_ids | newly_created_noc | changed_ids)
+        incremental = True
+    else:
+        known_local_support = set(
+            OTRSTicket.objects.filter(has_support_history=True).values_list("external_id", flat=True)
+        )
+        candidate_ids = sorted(noc_current_ids | known_local_support)
+        incremental = False
+
+    # Fetch tickets and histories in bounded batches
+    raw_tickets = client.ticket_get(candidate_ids, dynamic_fields=True, all_articles=False, extended=False) if candidate_ids else []
+    tickets_by_id = {_number(t.get("TicketID")): t for t in raw_tickets if _number(t.get("TicketID"))}
+    if not incremental and len(tickets_by_id) < len(candidate_ids):
+        missing = len(candidate_ids) - len(tickets_by_id)
+        raise ValueError(f"Histórico com {missing} tickets ausentes na API; cobertura anterior preservada.")
+
+    histories_by_id = client.ticket_history_get(sorted(tickets_by_id.keys())) if tickets_by_id else {}
+    _q_map, state_info = learn_dimensions_from_local_and_api(raw_tickets, histories_by_id)
+
+    rebuilt_intervals = []
+    rebuilt_ticket_ids = set()
+    diagnostics = Counter()
+    earliest = existing_coverage.earliest_at if (incremental and existing_coverage.earliest_at) else through
+
+    field_prefix = f"%%FieldName%%{FIELD}%%Value%%"
+    transition_types = {"NewTicket", "Move", "StateUpdate", "Merged"}
+
+    for tid, tk in tickets_by_id.items():
+        raw_hist = histories_by_id.get(tid, [])
+        qid_curr = _number(tk.get("QueueID")) or 0
+        # In incremental mode, skip unfiltered changed tickets that never touched NOC queues
+        touched_noc = (qid_curr in queue_ids) or any(_number(ev.get("QueueID")) in queue_ids for ev in raw_hist)
+        if incremental and not touched_noc and tid not in tail_ids:
+            continue
+
+        rebuilt_ticket_ids.add(tid)
+        created = source_datetime(tk.get("Created"))
+        if not created:
+            raise ValueError("Criação de ticket ausente na resposta da API.")
+        # Allow minor clock skew (up to 5 min) between ARION host and OTRS server
+        if created > through:
+            through = created
+        earliest = min(earliest, created)
+
+        dfs = _dynamic_field_map(tk)
+        resp_norm = normalize_responsibility(_df_scalar(dfs, FIELD))
+        ticket_obj = {
+            "id": tid,
+            "created_at": created,
+            "queue_id": qid_curr,
+            "state_id": _number(tk.get("StateID")) or 0,
+            "responsibility": resp_norm,
+        }
+
+        events = []
+        last_idx = len(raw_hist) - 1
+        for idx, ev in enumerate(raw_hist):
+            htype = str(ev.get("HistoryType") or "")
+            raw_name = str(ev.get("Name") or "")
+            is_class_change = htype == "TicketDynamicFieldUpdate" and raw_name.startswith(field_prefix)
+            if not (htype in transition_types or idx == 0 or idx == last_idx or is_class_change):
+                continue
+            at = source_datetime(ev.get("CreateTime"))
+            ev_sid = _number(ev.get("StateID"))
+            ev_qid = _number(ev.get("QueueID"))
+            if not at or ev_sid is None or ev_qid is None:
+                raise ValueError("Evento sem timestamp/estado verificável na API.")
+            if at > through:
+                through = at
+            sname = (state_info.get(ev_sid) or ("", ""))[0] or f"State #{ev_sid}"
+            # Preserve exact OTRS history order using 1-based array index as event id
+            event_dict = {
+                "id": idx + 1,
+                "at": at,
+                "queue_id": ev_qid,
+                "queue_name": queue_names.get(ev_qid, ""),
+                "state_id": ev_sid,
+                "state_name": sname,
+                "status": status_for_external_state(sname),
+            }
+            if is_class_change:
+                event_dict["classification"] = classification_change(raw_name)
+            events.append(event_dict)
+
+        ticket_intervals = reconstruct_ticket(ticket_obj, events, queue_id=queue_ids, through=through)
+        rebuilt_intervals.extend(ticket_intervals)
+        diagnostics["tickets"] += 1
+        diagnostics["events"] += len(events)
+        diagnostics["tickets_without_events"] += int(not events)
+        diagnostics["unknown_intervals"] += sum(not i["known"] for i in ticket_intervals)
+
+    return {
+        "incremental": incremental,
+        "rebuilt_ticket_ids": rebuilt_ticket_ids,
+        "through": through,
+        "earliest_at": earliest,
+        "intervals": rebuilt_intervals,
+        "diagnostics": {
+            **dict(diagnostics),
+            "queues": list(NOC_QUEUE_NAMES),
+            "source_mode": "serviceup_api",
+            "incremental": incremental,
+            "http_requests": getattr(client, "requests_count", 0),
+        },
+    }
+
+
+def read_history(client, *, existing_coverage=None):
+    """Capture a consistent source transaction or incremental API history."""
+    if hasattr(client, "ticket_search") and hasattr(client, "ticket_get"):
+        return _read_history_api(client, existing_coverage=existing_coverage)
+
     intervals, diagnostics = [], Counter()
     with client.read_only_snapshot():
         tables = ("ticket", "ticket_history", "ticket_history_type", "ticket_state", "queue", "dynamic_field", "dynamic_field_value")
@@ -179,18 +351,43 @@ def read_history(client):
             "diagnostics": {**dict(diagnostics), "queues": list(NOC_QUEUE_NAMES)}}
 
 
-def sync_history(client):
-    data = read_history(client)
+def sync_history(client, *, full_rebuild=False):
+    existing_coverage = (
+        None if full_rebuild
+        else OTRSBacklogHistory.objects.filter(queue_name=NOC_HISTORY_SCOPE).first()
+    )
+    if hasattr(client, "ticket_search") and hasattr(client, "ticket_get"):
+        data = read_history(client, existing_coverage=existing_coverage)
+    else:
+        data = read_history(client)
+    incremental = bool(data.get("incremental"))
+    rebuilt_ticket_ids = data.get("rebuilt_ticket_ids") or set()
     with transaction.atomic():
         coverage, _ = OTRSBacklogHistory.objects.select_for_update().get_or_create(
             queue_name=NOC_HISTORY_SCOPE, defaults={"earliest_at": data["earliest_at"], "through": data["through"]})
-        coverage.intervals.all().delete()
-        OTRSBacklogInterval.objects.bulk_create([
-            OTRSBacklogInterval(coverage=coverage, **interval) for interval in data["intervals"]
-        ], batch_size=300)
-        coverage.earliest_at, coverage.through = data["earliest_at"], data["through"]
-        coverage.ticket_count = data["diagnostics"]["tickets"]
-        coverage.event_count = data["diagnostics"]["events"]
-        coverage.diagnostics = data["diagnostics"]
-        coverage.save()
-    return {**data["diagnostics"], "intervals": len(data["intervals"]), "through": data["through"].isoformat()}
+        if incremental:
+            if rebuilt_ticket_ids:
+                coverage.intervals.filter(ticket_external_id__in=list(rebuilt_ticket_ids)).delete()
+            if data["intervals"]:
+                OTRSBacklogInterval.objects.bulk_create([
+                    OTRSBacklogInterval(coverage=coverage, **interval) for interval in data["intervals"]
+                ], batch_size=300)
+            coverage.earliest_at = min(coverage.earliest_at, data["earliest_at"]) if coverage.earliest_at else data["earliest_at"]
+            coverage.through = data["through"]
+            coverage.ticket_count = max(coverage.ticket_count, coverage.intervals.values("ticket_external_id").distinct().count())
+            coverage.event_count = max(coverage.event_count, data["diagnostics"].get("events", 0))
+            coverage.diagnostics = {**(coverage.diagnostics or {}), **data["diagnostics"]}
+            coverage.save()
+            total_intervals = coverage.intervals.count()
+        else:
+            coverage.intervals.all().delete()
+            OTRSBacklogInterval.objects.bulk_create([
+                OTRSBacklogInterval(coverage=coverage, **interval) for interval in data["intervals"]
+            ], batch_size=300)
+            coverage.earliest_at, coverage.through = data["earliest_at"], data["through"]
+            coverage.ticket_count = data["diagnostics"]["tickets"]
+            coverage.event_count = data["diagnostics"]["events"]
+            coverage.diagnostics = data["diagnostics"]
+            coverage.save()
+            total_intervals = len(data["intervals"])
+    return {**data["diagnostics"], "intervals": total_intervals, "through": data["through"].isoformat()}

@@ -125,6 +125,10 @@ def main(*, build_only=False) -> int:
     check(settings.SECURE_HSTS_PRELOAD is False and settings.SECURE_HSTS_INCLUDE_SUBDOMAINS is False,
           "HSTS gradual", "sem preload/includeSubDomains automáticos")
     check(bool(settings.ARION_CSP_REPORT_ONLY), "CSP", "Report-Only")
+    legacy_no_tls = _effective_env("ARION_OTRS_LEGACY_NO_TLS_HOST", file_values)
+    check(not legacy_no_tls, "exceção OTRS MySQL sem TLS", "removida (API HTTPS ServiceUp)" if not legacy_no_tls else "remova ARION_OTRS_LEGACY_NO_TLS_HOST do ambiente/.env")
+    legacy_sql_rollback = _effective_env("ARION_OTRS_LEGACY_SQL_ROLLBACK", file_values)
+    check(not legacy_sql_rollback, "rollback SQL legado OTRS", "desativado" if not legacy_sql_rollback else "desative ARION_OTRS_LEGACY_SQL_ROLLBACK em operação normal")
 
     for message in run_checks(include_deployment_checks=True):
         level = "FAIL" if message.is_serious() else "WARN"

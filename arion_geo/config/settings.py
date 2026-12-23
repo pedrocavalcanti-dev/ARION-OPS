@@ -259,8 +259,9 @@ OTRS_NOC_ATACADO_QUEUE_URL = os.getenv(
     ),
 ).strip()
 
-# Non-TLS compatibility is limited to this explicitly configured legacy host.
-OTRS_LEGACY_NO_TLS_HOST = os.getenv("ARION_OTRS_LEGACY_NO_TLS_HOST", "").strip().casefold()
+# Legacy remote MySQL OTRS transport without TLS has been decommissioned;
+# OTRS integration now uses HTTPS GenericInterface via ServiceUpClient.
+OTRS_LEGACY_NO_TLS_HOST = ""
 
 
 # =============================================================================
@@ -605,6 +606,14 @@ LOGGING = {
                 "arion_error_console",
             ],
             "level": "ERROR",
+            "propagate": False,
+        },
+
+        "aplicativos.integracoes": {
+            "handlers": [
+                "arion_error_console",
+            ],
+            "level": "WARNING",
             "propagate": False,
         },
     },

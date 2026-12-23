@@ -57,66 +57,81 @@ class CMDBInvalidResponseError(IntegrationError):
 
 
 class OTRSAuthenticationError(IntegrationError):
-    safe_message = "Falha de autenticação no banco OTRS."
+    safe_message = "Falha de autenticação na integração ServiceUp / OTRS."
+
+
+class OTRSPermissionError(IntegrationError):
+    safe_message = "Credencial ServiceUp / OTRS sem permissão para a operação solicitada."
+
+
+class OTRSRateLimitError(IntegrationError):
+    safe_message = "Limite de requisições excedido na API ServiceUp / OTRS (HTTP 429). Tente novamente em instantes."
+
+
+class OTRSInvalidResponseError(IntegrationError):
+    safe_message = "Resposta inválida. A API ServiceUp / OTRS não retornou o formato esperado."
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.http_status == 404:
+            self.safe_message = "HTTP 404. Endpoint ServiceUp / OTRS não encontrado."
 
 
 class OTRSCredentialMissingError(IntegrationError):
-    safe_message = "Credencial OTRS ausente. Configure usuário e senha para testar a conexão."
+    safe_message = "Credencial ServiceUp / OTRS ausente. Configure URL, usuário e senha para testar a conexão."
 
 
 class OTRSCredentialDecryptionError(IntegrationError):
-    safe_message = "Falha ao descriptografar a credencial OTRS neste usuário do Windows. Salve a senha novamente nesta máquina."
+    safe_message = "Falha ao descriptografar a credencial ServiceUp / OTRS neste usuário do Windows. Salve a senha novamente nesta máquina."
 
 
 class OTRSCredentialInvalidError(IntegrationError):
-    safe_message = "A credencial OTRS descriptografada está vazia ou em formato inválido. Salve a senha novamente."
+    safe_message = "A credencial ServiceUp / OTRS descriptografada está vazia ou em formato inválido. Salve a senha novamente."
 
 
 class OTRSTimeoutError(IntegrationError):
-    safe_message = "A conexão com o banco OTRS excedeu o tempo limite."
+    safe_message = "A conexão com a API ServiceUp / OTRS excedeu o tempo limite."
 
 
 class OTRSConnectionRefusedError(IntegrationError):
-    safe_message = "O host OTRS recusou a conexão na porta configurada."
+    safe_message = "O servidor ServiceUp / OTRS recusou a conexão."
 
 
 class OTRSHostUnreachableError(IntegrationError):
-    safe_message = "Não foi possível localizar ou alcançar o host configurado para o OTRS."
+    safe_message = "Não foi possível localizar ou alcançar o servidor configurado para o ServiceUp / OTRS."
 
 
 class OTRSUnavailableError(IntegrationError):
-    safe_message = "Servidor do banco OTRS indisponível."
+    safe_message = "Servidor ServiceUp / OTRS temporariamente indisponível."
 
 
 class OTRSDatabaseNotFoundError(IntegrationError):
-    safe_message = "O banco OTRS configurado não existe ou não está acessível para esta credencial."
+    safe_message = "O recurso OTRS configurado não existe ou não está acessível para esta credencial."
 
 
 class OTRSDriverError(IntegrationError):
-    safe_message = "Erro inesperado do driver MySQL ao conectar ao OTRS. Consulte o tipo do erro no registro técnico."
+    safe_message = "Erro inesperado de transporte ao conectar ao ServiceUp / OTRS. Consulte o tipo do erro no registro técnico."
 
 
 class OTRSDatabaseError(IntegrationError):
-    safe_message = "Não foi possível consultar a estrutura do banco OTRS."
+    safe_message = "Não foi possível consultar os dados na integração ServiceUp / OTRS."
 
 
 class OTRSTLSRequiredError(IntegrationError):
-    safe_message = "Conexão OTRS para host remoto exige TLS configurado ou túnel local em loopback (127.0.0.1)."
+    safe_message = "A integração ServiceUp / OTRS exige HTTPS com validação TLS."
 
 
 class OTRSTLSError(IntegrationError):
-    safe_message = "Falha na negociação TLS ou validação de certificado com o banco OTRS."
+    safe_message = "Falha na negociação TLS ou validação de certificado com o servidor ServiceUp / OTRS."
 
 
 class OTRSTLSCertificateError(OTRSTLSError):
     safe_message = (
-        "Falha na validação do certificado TLS do banco OTRS. "
-        "Configure uma CA válida (ssl_ca / ARION_OTRS_SSL_CA) ou utilize túnel local em 127.0.0.1."
+        "Falha na validação do certificado TLS do servidor ServiceUp / OTRS."
     )
 
 
 class OTRSTLSHandshakeError(OTRSTLSError):
     safe_message = (
-        "Falha no handshake TLS com o banco OTRS (servidor sem suporte TLS ativo ou protocolo incompatível). "
-        "Habilite TLS no servidor MySQL ou utilize túnel local em 127.0.0.1."
+        "Falha no handshake TLS com o servidor ServiceUp / OTRS."
     )

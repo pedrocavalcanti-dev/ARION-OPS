@@ -1,10 +1,13 @@
 """Credential protection backends. Production secrets use current-user Windows DPAPI."""
 import base64
 import ctypes
+import logging
 import os
 from ctypes import wintypes
 
 from .errors import SecretStorageUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 class SecretProtector:
@@ -56,7 +59,9 @@ class WindowsDPAPISecretProtector(SecretProtector):
             source, source_buffer = self._blob(raw)
             ok = crypt32.CryptProtectData(ctypes.byref(source), "ARION integration credential", None, None, None, self.CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(destination))
             if not ok:
-                raise SecretStorageUnavailable()
+                winerror = ctypes.get_last_error()
+                logger.warning("Windows DPAPI protect failed winerror=0x%08x", winerror)
+                raise SecretStorageUnavailable(error_code=f"winerror_0x{winerror:08x}")
             encrypted = ctypes.string_at(destination.pbData, destination.cbData)
             return base64.b64encode(encrypted).decode("ascii")
         except SecretStorageUnavailable:
@@ -79,7 +84,9 @@ class WindowsDPAPISecretProtector(SecretProtector):
         try:
             ok = crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, self.CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(destination))
             if not ok:
-                raise SecretStorageUnavailable()
+                winerror = ctypes.get_last_error()
+                logger.warning("Windows DPAPI unprotect failed winerror=0x%08x", winerror)
+                raise SecretStorageUnavailable(error_code=f"winerror_0x{winerror:08x}")
             try:
                 return ctypes.string_at(destination.pbData, destination.cbData).decode("utf-8")
             except UnicodeError:

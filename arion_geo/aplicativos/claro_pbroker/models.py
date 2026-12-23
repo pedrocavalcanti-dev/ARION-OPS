@@ -10,10 +10,19 @@ from django.utils import timezone
 
 
 PERMISSIONS = (
-    ("view_pbroker_recs", "Visualizar painel operacional Claro PBroker"),
+    ("access_pbroker_panel", "Acessar painel operacional Claro PBroker"),
+    ("view_pbroker_recs", "Visualizar RECs do Claro PBroker"),
+    ("assign_pbroker_recs", "Assumir responsabilidade por RECs"),
+    ("collect_pbroker_recs", "Solicitar coleta de RECs na Claro"),
+    ("send_pbroker_email", "Enviar e-mails de tratativa Claro PBroker"),
+    ("resend_pbroker_email", "Reenviar e-mails de tratativa Claro PBroker"),
+    ("link_pbroker_ticket", "Vincular e consultar Ticket# OTRS em RECs"),
+    ("register_pbroker_claro", "Registrar chamados no Portal Claro"),
+    ("reprocess_pbroker_recs", "Reprocessar operações Claro PBroker"),
     ("operate_pbroker_recs", "Aprovar, classificar, vincular e reprocessar RECs"),
     ("discard_pbroker_recs", "Cancelar ou descartar RECs com justificativa auditada"),
     ("manage_pbroker_config", "Configurar destinatários, aliases e operação Claro PBroker"),
+    ("view_pbroker_audit", "Consultar auditoria e histórico técnico Claro PBroker"),
 )
 
 
@@ -29,6 +38,7 @@ class ClaroPBrokerState(models.TextChoices):
     COLLECTED = "COLLECTED", "Coletado"
     AWAITING_SEND = "AWAITING_SEND", "Aguardando envio"
     AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION", "Aguardando confirmação"
+    BLOCKED_DESIGNATION = "BLOCKED_DESIGNATION", "Designação fora do padrão"
     EMAIL_SENT = "EMAIL_SENT", "E-mail enviado"
     AWAITING_OTRS_TICKET = "AWAITING_OTRS_TICKET", "Aguardando ticket OTRS"
     TICKET_LOCATED = "TICKET_LOCATED", "Ticket localizado"
@@ -38,6 +48,17 @@ class ClaroPBrokerState(models.TextChoices):
     RECOVERABLE_FAILURE = "RECOVERABLE_FAILURE", "Falha recuperável"
     NEEDS_INTERVENTION = "NEEDS_INTERVENTION", "Necessita intervenção"
     DISCARDED = "DISCARDED", "Cancelado / Descartado"
+
+
+AUTOMATED_RESPONSIBLE_LABEL = "ARION OPS — Automação"
+LEGACY_AUTOMATION_LABELS = frozenset({
+    "worker",
+    "arion ops",
+    "arion ops (automação)",
+    "arion ops — automação",
+    "arion ops - automação",
+    "sistema",
+})
 
 
 class ClaroPBrokerOrigin(models.TextChoices):
@@ -104,6 +125,7 @@ class ClaroPBrokerRecord(models.Model):
 
     collected_at = models.DateTimeField("Data de coleta", default=timezone.now, db_index=True)
     email_sent_at = models.DateTimeField("Data de envio do e-mail", null=True, blank=True, db_index=True)
+    otrs_ticket_opened_at = models.DateTimeField("Abertura do ticket OTRS", null=True, blank=True, db_index=True)
     otrs_located_at = models.DateTimeField("Data de localização OTRS", null=True, blank=True)
     registered_at = models.DateTimeField("Data de registro na Claro", null=True, blank=True, db_index=True)
     discarded_at = models.DateTimeField("Data de cancelamento/descarte", null=True, blank=True)
@@ -205,6 +227,45 @@ class ClaroPBrokerRecord(models.Model):
         return self.state in {ClaroPBrokerState.REGISTERED, ClaroPBrokerState.DISCARDED}
 
     @property
+    def is_blocked_designation(self):
+        return self.state == ClaroPBrokerState.BLOCKED_DESIGNATION
+
+    @property
+    def eligibility_meta(self):
+        meta = self.claro_payload_meta if isinstance(self.claro_payload_meta, dict) else {}
+        elig = meta.get("eligibility")
+        return elig if isinstance(elig, dict) else {}
+
+    @property
+    def eligibility_reason(self):
+        elig = self.eligibility_meta
+        if elig.get("reason"):
+            return str(elig["reason"])
+        if self.is_blocked_designation and self.last_error:
+            return str(self.last_error)
+        return ""
+
+    @property
+    def is_automated_responsible(self):
+        if self.owner_id is not None:
+            return False
+        sent_label = str(self.sent_by_label or "").strip().casefold()
+        collected_label = str(self.collected_by_label or "").strip().casefold()
+        if self.origin_send == ClaroPBrokerOrigin.AUTOMATIC or sent_label in LEGACY_AUTOMATION_LABELS:
+            return True
+        if self.origin_collect == ClaroPBrokerOrigin.AUTOMATIC and collected_label in LEGACY_AUTOMATION_LABELS:
+            return True
+        return False
+
+    @property
+    def responsible_display(self):
+        if self.owner_id is not None and self.owner:
+            return self.owner.get_full_name() or self.owner.get_username()
+        if self.is_automated_responsible:
+            return AUTOMATED_RESPONSIBLE_LABEL
+        return ""
+
+    @property
     def is_simulated(self):
         meta = self.claro_payload_meta if isinstance(self.claro_payload_meta, dict) else {}
         return (
@@ -212,6 +273,50 @@ class ClaroPBrokerRecord(models.Model):
             or bool(meta.get("simulated"))
             or str(self.rec_id or "").strip().upper().startswith("SIM-")
         )
+
+    @property
+    def has_ticket_divergence(self) -> bool:
+        otrs = str(self.otrs_ticket_number or "").strip()
+        ext = str(self.operator_ticket_external or "").strip()
+        return bool(otrs and ext and otrs != ext)
+
+    @property
+    def registration_origin_kind(self) -> str:
+        """Return 'arion_confirmed', 'origin_preexisting', 'divergence', or ''."""
+        if self.has_ticket_divergence:
+            return "divergence"
+        meta = self.claro_payload_meta if isinstance(self.claro_payload_meta, dict) else {}
+        reg_meta = meta.get("registration_confirmation")
+        if isinstance(reg_meta, dict):
+            source = str(reg_meta.get("source") or "").strip()
+            if source in {"arion_confirmed", "origin_preexisting", "divergence"}:
+                return source
+        if self.state == ClaroPBrokerState.REGISTERED:
+            op_key = str(self.registration_operation_key or "").strip()
+            otrs = str(self.otrs_ticket_number or "").strip()
+            ext = str(self.operator_ticket_external or "").strip()
+            if op_key and not op_key.startswith("REG-CONFIRMED-") and otrs and ext == otrs:
+                return "arion_confirmed"
+            if ext:
+                return "origin_preexisting"
+        return ""
+
+    @property
+    def registration_origin_label(self) -> str:
+        kind = self.registration_origin_kind
+        if kind == "arion_confirmed":
+            return "Confirmado pelo ARION OPS"
+        if kind == "origin_preexisting":
+            return "Registrado previamente na origem"
+        if kind == "divergence":
+            return "Divergência OTRS × Claro"
+        return ""
+
+    @property
+    def designation_history(self) -> list:
+        meta = self.claro_payload_meta if isinstance(self.claro_payload_meta, dict) else {}
+        history = meta.get("designation_history")
+        return history if isinstance(history, list) else []
 
 
 class ClaroPBrokerProjectAlias(models.Model):

@@ -24,49 +24,59 @@ class SMTPResult:
     uncertain: bool = False
     exception_class: str = ""
     stage: str = ""
+    category: str = ""
 
 
-def _safe_error(exc, *, stage="smtp_authentication"):
+def _safe_error_with_category(exc, *, stage="smtp_authentication"):
     detail = getattr(exc, "smtp_error", b"")
     if isinstance(detail, bytes):
         detail = detail.decode("utf-8", errors="ignore")
     detail = str(detail).casefold()
     code = getattr(exc, "smtp_code", None)
     if code == 525:
-        return "SMTP 525 \u2014 Possivel bloqueio de IP; verifique a autorizacao na conta Brevo."
+        return "SMTP 525 \u2014 Possivel bloqueio de IP; verifique a autorizacao na conta Brevo.", "ip_restriction"
     if isinstance(exc, smtplib.SMTPAuthenticationError) or code == 535:
-        return "SMTP 535 \u2014 Login ou chave rejeitados."
+        return "SMTP 535 \u2014 Login ou chave rejeitados.", "credentials"
     if "ip" in detail and any(term in detail for term in ("block", "allow", "authoriz", "whitelist", "blacklist")):
-        return "Acesso SMTP bloqueado pela politica de IP."
+        return "Acesso SMTP bloqueado pela politica de IP.", "ip_restriction"
+    if isinstance(exc, socket.gaierror):
+        return "Falha de DNS ao resolver smtp-relay.brevo.com.", "dns"
     if isinstance(exc, (socket.timeout, TimeoutError)):
-        return "Timeout na conexao SMTP."
+        return "Timeout na conexao SMTP (porta 587).", "timeout"
     if isinstance(exc, smtplib.SMTPNotSupportedError):
-        return "Falha ao negociar STARTTLS obrigatorio."
+        return "Falha ao negociar STARTTLS obrigatorio.", "tls"
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return "Falha na validacao do certificado TLS SMTP."
+        return "Falha na validacao do certificado TLS SMTP.", "tls"
     if isinstance(exc, ssl.SSLError):
-        return "Falha na negociacao TLS da conexao SMTP."
-    if isinstance(exc, (ConnectionRefusedError, OSError)):
-        return "Falha de conectividade SMTP."
+        return "Falha na negociacao TLS da conexao SMTP.", "tls"
+    if isinstance(exc, (ConnectionRefusedError, ConnectionResetError, OSError)):
+        return "Falha de conectividade de rede SMTP (porta 587).", "network"
     if isinstance(exc, smtplib.SMTPResponseException) and code:
-        return f"SMTP {int(code)} \u2014 Resposta do servidor nao classificada."
+        return f"SMTP {int(code)} \u2014 Resposta do servidor nao classificada.", "provider"
     if stage == "message_build":
-        return "Falha ao preparar a mensagem de e-mail."
+        return "Falha ao preparar a mensagem de e-mail.", "form"
     if stage == "connection_setup":
-        return "Falha ao preparar a conexao SMTP."
+        return "Falha ao preparar a conexao SMTP.", "network"
     if stage == "smtp_send":
-        return "Falha durante a transmissao SMTP."
-    return "Falha durante a autenticacao SMTP."
+        return "Falha durante a transmissao SMTP.", "provider"
+    return "Falha durante a autenticacao SMTP.", "provider"
+
+
+def _safe_error(exc, *, stage="smtp_authentication"):
+    return _safe_error_with_category(exc, stage=stage)[0]
 
 
 def _smtp_error_result(exc, started):
+    message, category = _safe_error_with_category(exc, stage="smtp_authentication")
+    stage = "dns_resolution" if category == "dns" else ("tcp_connect" if category == "network" else "smtp_authentication")
     return SMTPResult(
         False,
-        _safe_error(exc),
+        message,
         max(0, round((time.monotonic() - started) * 1000)),
         getattr(exc, "smtp_code", None),
         exception_class=type(exc).__name__,
-        stage="smtp_authentication",
+        stage=stage,
+        category=category,
     )
 
 
@@ -86,12 +96,18 @@ def test_brevo_smtp_auth(username, password, *, backend_factory=get_connection):
             timeout=SMTP_TIMEOUT_SECONDS,
         )
         if not backend.open():
-            return SMTPResult(False, "Nao foi possivel abrir a conexao SMTP.",
-                              max(0, round((time.monotonic() - started) * 1000)))
+            latency = max(0, round((time.monotonic() - started) * 1000))
+            logger.warning("Brevo SMTP auth test failed stage=tcp_connect category=network latency_ms=%s", latency)
+            return SMTPResult(False, "Nao foi possivel abrir a conexao SMTP.", latency, stage="tcp_connect", category="network")
         return SMTPResult(True, "Autenticacao SMTP aceita; nenhum e-mail foi enviado.",
                           max(0, round((time.monotonic() - started) * 1000)))
     except Exception as exc:
-        return _smtp_error_result(exc, started)
+        result = _smtp_error_result(exc, started)
+        logger.warning(
+            "Brevo SMTP auth test failed stage=%s category=%s exception=%s code=%s latency_ms=%s",
+            result.stage, result.category, result.exception_class, result.error_code, result.latency_ms,
+        )
+        return result
     finally:
         if backend is not None:
             try:

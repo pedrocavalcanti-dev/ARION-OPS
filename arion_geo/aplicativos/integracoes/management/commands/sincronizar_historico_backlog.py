@@ -45,7 +45,11 @@ class Command(BaseCommand):
                 state.last_duration_ms = run.duration_ms
                 state.save()
             else:
-                data = read_history(client)
+                from aplicativos.integracoes.models import OTRSBacklogHistory
+                from aplicativos.integracoes.otrs_queues import NOC_HISTORY_SCOPE
+
+                existing = OTRSBacklogHistory.objects.filter(queue_name=NOC_HISTORY_SCOPE).first()
+                data = read_history(client, existing_coverage=existing) if hasattr(client, "ticket_search") else read_history(client)
                 result = {**data["diagnostics"], "intervals": len(data["intervals"]), "through": data["through"].isoformat()}
             self.stdout.write(json.dumps({"apply": options["apply"], **result}, ensure_ascii=False))
         except Exception as exc:

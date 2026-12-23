@@ -202,8 +202,10 @@ class HistoricalQueryTests(TestCase):
         from aplicativos.integracoes.models import Integration, IntegrationSyncState
         from aplicativos.integracoes.management.commands.integration_worker import Command
         now = timezone.now()
-        Integration.objects.create(key="otrs", enabled=True, username="synthetic", secret_ciphertext="synthetic",
-            config={"host": "example.invalid", "database": "synthetic"})
+        Integration.objects.create(key="cmdb", name="ServiceUp — CMDB e OTRS", enabled=True, username="synthetic", secret_ciphertext="synthetic",
+            config={"base_url": "https://serviceup.example.invalid/otrs/nph-genericinterface.pl/Webservice"})
+        Integration.objects.create(key="otrs", name="ServiceUp — OTRS", enabled=True,
+            config={"transport": "serviceup_api"})
         state = IntegrationSyncState.objects.create(key="otrs_backlog_history", last_success_at=now)
         with patch("aplicativos.integracoes.management.commands.integration_worker.call_command") as command:
             Command()._backlog_history(now)

@@ -23,6 +23,8 @@ from aplicativos.integracoes.services.sync_lock import LEASE_SECONDS, Lease
 
 from ..clients.claro_portal import ClaroPBrokerError
 from ..models import (
+    AUTOMATED_RESPONSIBLE_LABEL,
+    ClaroPBrokerEmailConfig,
     ClaroPBrokerJobRequest,
     ClaroPBrokerOrigin,
     ClaroPBrokerRecord,
@@ -156,6 +158,7 @@ def run_claro_pbroker_cycle(
         "collected_found": 0,
         "collected_created": 0,
         "collected_updated": 0,
+        "collected_blocked": 0,
         "emails_sent": 0,
         "otrs_located": 0,
         "otrs_ambiguous": 0,
@@ -182,6 +185,7 @@ def run_claro_pbroker_cycle(
                 col_result = persist_collected_recs(
                     raw_items,
                     portal_client=client,
+                    otrs_client=otrs_client,
                     integration=integration,
                     origin=(
                         ClaroPBrokerOrigin.MANUAL
@@ -192,22 +196,32 @@ def run_claro_pbroker_cycle(
                     actor_label=(
                         (requested_by.get_full_name() or requested_by.get_username())
                         if requested_by and getattr(requested_by, "is_authenticated", False)
-                        else "worker"
+                        else AUTOMATED_RESPONSIBLE_LABEL
                     ),
                     run=run,
                 )
                 summary["collected_found"] = col_result["found"]
                 summary["collected_created"] = col_result["created"]
                 summary["collected_updated"] = col_result["updated"]
+                summary["collected_blocked"] = col_result.get("blocked", 0)
                 summary["failures"] += len(col_result["errors"])
 
             if not collect_only:
                 batch_limit = max(1, cfg["max_concurrency"] * 10)
-                base_qs = ClaroPBrokerRecord.objects.filter(is_historical_import=False)
+                base_qs = ClaroPBrokerRecord.objects.filter(
+                    is_historical_import=False,
+                ).exclude(state=ClaroPBrokerState.BLOCKED_DESIGNATION)
                 if not cfg["simulation_mode"]:
                     base_qs = base_qs.exclude(legacy_source="simulation")
                 if target_record_id is not None:
                     base_qs = base_qs.filter(pk=target_record_id)
+
+                auto_enabled_projects = set(
+                    ClaroPBrokerEmailConfig.objects.filter(
+                        active=True,
+                        auto_send_enabled=True,
+                    ).values_list("project_code", flat=True)
+                )
 
                 # 2. Envio de e-mails para RECs AWAITING_SEND (e retry recuperável de e-mail)
                 email_due = list(
@@ -221,8 +235,11 @@ def run_claro_pbroker_cycle(
                     ).order_by("collected_at", "pk")[:batch_limit]
                 )
                 for rec in email_due:
-                    if cfg["operation_mode"] != "automatic" and target_record_id is None:
-                        continue
+                    if target_record_id is None:
+                        if cfg["operation_mode"] != "automatic":
+                            continue
+                        if rec.project_code not in auto_enabled_projects:
+                            continue
                     res = dispatch_solicitation_email(
                         rec,
                         integration=integration,
@@ -234,10 +251,16 @@ def run_claro_pbroker_cycle(
                         actor=requested_by,
                         run=run,
                         connection_override=email_connection,
+                        portal_client=client,
+                        otrs_client=otrs_client,
                     )
                     if res.get("ok"):
                         summary["emails_sent"] += 1
-                    elif res.get("status") not in {"duplicate_prevented", "blocked_historical"}:
+                    elif res.get("status") not in {
+                        "duplicate_prevented",
+                        "blocked_historical",
+                        "blocked_ineligible_designation",
+                    }:
                         summary["failures"] += 1
 
                 # 3. Localização OTRS somente leitura

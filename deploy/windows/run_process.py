@@ -237,7 +237,9 @@ def _write_state(role: str, state: str, **details) -> None:
 
 def _web_health() -> bool:
     # Never use inherited HTTP proxies or follow redirects for local readiness.
-    from urllib.request import HTTPRedirectHandler
+    # Send X-Forwarded-Proto: https so Waitress (trusted loopback proxy) avoids
+    # Django's SECURE_SSL_REDIRECT on local /health/ probes in production.
+    from urllib.request import HTTPRedirectHandler, Request
 
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -245,7 +247,11 @@ def _web_health() -> bool:
 
     try:
         opener = build_opener(ProxyHandler({}), NoRedirect())
-        with opener.open(f"http://127.0.0.1:{_web_port()}/health/", timeout=2) as response:
+        request = Request(
+            f"http://127.0.0.1:{_web_port()}/health/",
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        with opener.open(request, timeout=2) as response:
             return response.status == 200 and json.loads(response.read(4096)).get("status") == "ok"
     except (OSError, ValueError, RuntimeError):
         return False

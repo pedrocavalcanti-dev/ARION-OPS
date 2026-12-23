@@ -1,14 +1,18 @@
 """Small, fixed-endpoint Brevo client. No API response bodies are logged or exposed."""
 from dataclasses import dataclass
 import json
+import logging
 import re
 import socket
+import ssl
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+
+logger = logging.getLogger(__name__)
 
 
 BREVO_HEALTH_URL = "https://api.brevo.com/v3/smtp/statistics/aggregatedReport?days=1"
@@ -29,8 +33,10 @@ class _BlockRedirects(HTTPRedirectHandler):
 
 
 def _open_url(request, *, timeout):
-    # Never forward the API key to a host selected by an HTTP redirect.
-    return build_opener(_BlockRedirects()).open(request, timeout=timeout)
+    # Never forward the API key to a host selected by an HTTP redirect,
+    # and explicitly enforce default TLS certificate validation.
+    ssl_context = ssl.create_default_context()
+    return build_opener(_BlockRedirects(), HTTPSHandler(context=ssl_context)).open(request, timeout=timeout)
 
 
 def _safe_http_error_details(error):
@@ -87,6 +93,32 @@ def _connection_http_error_message(status, code, ip_restricted):
     return f"{status_text}{description}{code_text}"
 
 
+def _connection_http_error_category(status, ip_restricted):
+    if status == 401:
+        return "credentials"
+    if status == 403 and ip_restricted:
+        return "ip_restriction"
+    if status == 403:
+        return "authorization"
+    if status in (402, 429) or (status is not None and status >= 500):
+        return "provider"
+    return "provider"
+
+
+def _classify_url_error(reason):
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "Timeout — tempo limite ao conectar à Brevo.", "timeout"
+    if isinstance(reason, socket.gaierror):
+        return "Falha de DNS ao resolver api.brevo.com.", "dns"
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "Falha na validação do certificado TLS da API Brevo.", "tls"
+    if isinstance(reason, ssl.SSLError):
+        return "Falha na negociação TLS com a API Brevo.", "tls"
+    if isinstance(reason, (ConnectionRefusedError, ConnectionResetError, OSError)):
+        return "Falha de rede ao conectar à API Brevo.", "network"
+    return "Serviço Brevo indisponível no momento.", "provider"
+
+
 @dataclass(frozen=True)
 class BrevoResult:
     ok: bool
@@ -96,6 +128,7 @@ class BrevoResult:
     uncertain: bool = False
     status_code: int | None = None
     error_code: str = ""
+    category: str = ""
 
 
 class BrevoSendingDisabled(RuntimeError):
@@ -129,28 +162,42 @@ class BrevoTransactionalClient:
                 return BrevoResult(True, "HTTP 200 — API de e-mails transacionais autenticada.", latency,
                                    status_code=status)
             message = f"HTTP {status} — resposta inesperada no recurso {BREVO_HEALTH_RESOURCE}."
-            return BrevoResult(False, message, latency, status_code=status)
+            logger.warning("Brevo API REST auth test unexpected status=%s latency_ms=%s", status, latency)
+            return BrevoResult(False, message, latency, status_code=status, category="provider")
         except HTTPError as exc:
             latency = max(0, int((time.perf_counter() - started) * 1000))
             code, ip_restricted = _safe_http_error_details(exc)
             status = exc.code if isinstance(exc.code, int) else None
             message = _connection_http_error_message(status, code, ip_restricted)
-            return BrevoResult(False, message, latency, status_code=status, error_code=code)
+            category = _connection_http_error_category(status, ip_restricted)
+            logger.warning(
+                "Brevo API REST auth test failed category=%s http_status=%s error_code=%s latency_ms=%s",
+                category, status, code or "none", latency,
+            )
+            return BrevoResult(False, message, latency, status_code=status, error_code=code, category=category)
         except TimeoutError:
             latency = max(0, int((time.perf_counter() - started) * 1000))
-            return BrevoResult(False, "Timeout — tempo limite ao conectar à Brevo.", latency)
+            logger.warning("Brevo API REST auth test failed category=timeout exception=TimeoutError latency_ms=%s", latency)
+            return BrevoResult(False, "Timeout — tempo limite ao conectar à Brevo.", latency, category="timeout")
         except URLError as exc:
             latency = max(0, int((time.perf_counter() - started) * 1000))
-            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                return BrevoResult(False, "Timeout — tempo limite ao conectar à Brevo.", latency)
-            return BrevoResult(False, "Serviço Brevo indisponível no momento.", latency)
-        except Exception:
+            message, category = _classify_url_error(exc.reason)
+            logger.warning(
+                "Brevo API REST auth test failed category=%s exception=%s latency_ms=%s",
+                category, type(exc.reason).__name__ if exc.reason is not None else "URLError", latency,
+            )
+            return BrevoResult(False, message, latency, category=category)
+        except Exception as exc:
             latency = max(0, int((time.perf_counter() - started) * 1000))
+            logger.warning(
+                "Brevo API REST auth test failed category=provider exception=%s http_status=%s latency_ms=%s",
+                type(exc).__name__, status, latency,
+            )
             message = (
                 f"HTTP {status} — falha segura ao interpretar a resposta da Brevo."
                 if isinstance(status, int) else "Falha temporária ao testar a conexão Brevo."
             )
-            return BrevoResult(False, message, latency, status_code=status)
+            return BrevoResult(False, message, latency, status_code=status, category="provider")
 
     @staticmethod
     def build_transactional_payload(*, sender_email, sender_name, to_email, subject,

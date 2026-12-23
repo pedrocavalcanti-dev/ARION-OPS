@@ -841,7 +841,7 @@ class ClaroPBrokerSafetyAndIsolationTests(TestCase):
             {
                 "num_recup": "SIM-MAN-001",
                 "designacao": "SPO-SIM-MAN-001",
-                "designacao_operadora": "BL-SIM-MAN-001",
+                "designacao_operadora": "BL000001",
                 "cliente": "BCO BRASIL",
                 "host_interface_status": "down",
                 "status": "A",
@@ -990,13 +990,13 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
 
     def test_official_template_preserves_visual_identity_for_all_projects(self):
         cases = (
-            (ClaroPBrokerProject.BB, "bb", "PROJETO BANCO DO BRASIL", "BANCO DO BRASIL", 'alt="Banco do Brasil"'),
-            (ClaroPBrokerProject.CAIXA, "caixa", "PROJETO CAIXA ECONÔMICA FEDERAL", "CAIXA ECONÔMICA FEDERAL", 'alt="Caixa Econômica"'),
-            (ClaroPBrokerProject.CORREIOS, "correios", "PROJETO CORREIOS (ECT)", "CORREIOS (ECT)", 'alt="Correios"'),
-            (ClaroPBrokerProject.CARREFOUR, "carrefour", "PROJETO CARREFOUR", "CARREFOUR", 'alt="Carrefour"'),
-            (ClaroPBrokerProject.DIVERSOS, "diversos", "PROJETO DIVERSOS / TRIAGEM", "DIVERSOS / TRIAGEM", "<span>❖</span>"),
+            (ClaroPBrokerProject.BB, "bb", "PROJETO BANCO DO BRASIL", "BANCO DO BRASIL", 'alt="BB"', "#f7c70f"),
+            (ClaroPBrokerProject.CAIXA, "caixa", "PROJETO CAIXA ECONÔMICA FEDERAL", "CAIXA ECONÔMICA FEDERAL", 'alt="CEF"', "#005ca9"),
+            (ClaroPBrokerProject.CORREIOS, "correios", "PROJETO CORREIOS (ECT)", "CORREIOS (ECT)", 'alt="ECT"', "#ffcc00"),
+            (ClaroPBrokerProject.CARREFOUR, "carrefour", "PROJETO CARREFOUR", "CARREFOUR", 'alt="CRF"', "#003087"),
+            (ClaroPBrokerProject.DIVERSOS, "diversos", "PROJETO DIVERSOS / TRIAGEM", "DIVERSOS / TRIAGEM", ">AR</span>", "#6b7280"),
         )
-        for pcode, slug, header_title, subject_proj, logo_marker in cases:
+        for pcode, slug, header_title, subject_proj, logo_marker, accent_color in cases:
             rec = ClaroPBrokerRecord(
                 rec_id=f"SIM-TPL-{slug.upper()}",
                 recovery_number=f"SIM-TPL-{slug.upper()}",
@@ -1015,20 +1015,21 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
                 f"[{subject_proj}] - SOLICITAÇÃO DE TRATATIVA - REC: {rec.rec_id} - BL: BL000100",
             )
             html = rendered["html_body"]
-            self.assertIn(f'<div class="top-bar {slug}">', html)
+            self.assertIn(accent_color, html)
             self.assertIn(header_title, html)
             self.assertIn(logo_marker, html)
             self.assertIn("Solicitação de tratativa", html)
-            self.assertIn("Rec ID", html)
-            self.assertIn("Link / BL dados", html)
-            self.assertIn("Chamado Arion", html)
+            self.assertIn("REC ID", html)
+            self.assertIn("LINK / BL DADOS", html)
+            self.assertIn("CHAMADO ARION", html)
             self.assertIn("Sem chamado registrado", html)
-            self.assertIn("Status interface", html)
-            self.assertIn("Data no portal (Claro)", html)
-            self.assertIn("Sintoma extraído", html)
+            self.assertIn("STATUS INTERFACE", html)
+            self.assertIn("DATA NO PORTAL (CLARO)", html)
+            self.assertIn("SINTOMA EXTRAÍDO", html)
             self.assertIn("Ver no portal Claro", html)
-            self.assertIn("Gerado automaticamente · Arion Broker", html)
+            self.assertIn("Gerado automaticamente &middot; ARION OPS", html)
             self.assertIn("Pedro Cavalcanti", html)
+            self.assertIn('href="https://pedrocavalcanti.dev/"', html)
             # Clean plain-text alternative must not contain CSS rules
             self.assertNotIn("box-sizing: border-box", rendered["text_body"])
             self.assertIn(rec.rec_id, rendered["text_body"])
@@ -1069,7 +1070,7 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
             recovery_number="SIM-PARITY-001",
             client_raw="BCO BRASIL",
             claro_designation="SPO-PARITY-1",
-            operator_designation="BL-PARITY-1",
+            operator_designation="BL0001001",
             project_code=ClaroPBrokerProject.BB,
             canonical_project="Banco do Brasil",
             interface_status="down",
@@ -1102,7 +1103,7 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
             {
                 "num_recup": "SIM-FLOW-777",
                 "designacao": "SPO-CLARO-FLOW-777",
-                "designacao_operadora": "BL-FLOW-777",
+                "designacao_operadora": "BL000777",
                 "cliente": "CLIENTE NAO MAPEADO FLOW",
                 "host_interface_status": "down",
                 "status": "A",
@@ -1133,7 +1134,7 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
         detail_resp = self.client.get(reverse("claro_pbroker:detail", args=[rec.rec_id]))
         self.assertEqual(detail_resp.status_code, 200)
         self.assertContains(detail_resp, "PROJETO BANCO DO BRASIL")
-        self.assertContains(detail_resp, "REC: SIM-FLOW-777 - BL: BL-FLOW-777")
+        self.assertContains(detail_resp, "REC: SIM-FLOW-777 - BL: BL000777")
 
         # 4. Aprovação humana + envio simulado
         mail.outbox.clear()
@@ -1206,3 +1207,1692 @@ class ClaroPBrokerOfficialEmailTemplateTests(TestCase):
         rec.refresh_from_db()
         self.assertEqual(rec.state, ClaroPBrokerState.REGISTERED)
         self.assertEqual(rec.operator_ticket_external, "2026122200077701")
+
+
+class ClaroPBrokerRealActivationHardeningTests(TestCase):
+    def setUp(self):
+        from .services.config_service import effective_claro_pbroker_config
+
+        User = get_user_model()
+        self.admin = User.objects.create_superuser(username="pbroker-real-admin", email="admin@arion.test", password="SafePassword!99")
+        self.integration = get_claro_pbroker_integration()
+        self.integration.enabled = True
+        self.integration.username = "noc2arion@grupoarion.com.br"
+        self.integration.secret_ciphertext = "encrypted-test"
+        self.integration.config = {
+            **effective_claro_pbroker_config(self.integration),
+            "simulation_mode": False,
+            "allow_real_external": True,
+            "operation_mode": "manual",
+            "email_provider": "brevo_smtp",
+            "email_from": "",
+        }
+        self.integration.save()
+        ClaroPBrokerEmailConfig.objects.all().update(
+            recipients="atendimento@grupoarion.com.br",
+            cc="nocatacado@grupoarion.com.br",
+            active=True,
+            auto_send_enabled=False,
+        )
+
+    def test_pre_send_reconcile_blocks_duplicate_email_when_otrs_ticket_exists(self):
+        from aplicativos.integracoes.models import ExternalAPIIntegration
+        ExternalAPIIntegration.objects.create(
+            provider=ExternalAPIIntegration.Provider.BREVO,
+            name="Brevo",
+            smtp_secret_ciphertext="test-smtp-cipher",
+            config={"smtp_login": "relay@smtp-brevo.com", "sender_email": "otrs.arionbroker@gmail.com"},
+        )
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="2026991001",
+            recovery_number="2026991001",
+            client_raw="BCO BRASIL",
+            claro_designation="SPO-REAL-1",
+            operator_designation="BL000991001",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        fake_portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "2026991001",
+            "chamado_operadora": "",
+        }])
+        fake_otrs = FakeOTRSClient([{
+            "ticket_id": 88001,
+            "ticket_number": "2026122300088001",
+            "title": "[BANCO DO BRASIL] - SOLICITAÇÃO DE TRATATIVA - REC: 2026991001 - BL: BL000991001",
+            "queue_name": "NOC - ATACADO",
+            "state_name": "open",
+            "create_time": timezone.now(),
+            "article_subject": "REC: 2026991001",
+            "article_from": "arion@grupoarion.com.br",
+            "article_body": "Rec ID 2026991001 BL000991001",
+        }])
+        mail.outbox.clear()
+        res = dispatch_solicitation_email(
+            rec,
+            integration=self.integration,
+            actor=self.admin,
+            portal_client=fake_portal,
+            otrs_client=fake_otrs,
+            connection_override=mail.get_connection("django.core.mail.backends.locmem.EmailBackend"),
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "already_exists_otrs")
+        self.assertEqual(len(mail.outbox), 0)
+        rec.refresh_from_db()
+        self.assertEqual(rec.otrs_ticket_number, "2026122300088001")
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_CLARO_REGISTRATION)
+        self.assertIsNone(rec.email_operation_key)
+
+    def test_pre_send_reconcile_blocks_duplicate_email_when_claro_already_registered(self):
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="2026991002",
+            recovery_number="2026991002",
+            client_raw="ECT",
+            claro_designation="RJO-REAL-2",
+            operator_designation="BL000991002",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        fake_portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "2026991002",
+            "chamado_operadora": "2026122300099999",
+        }])
+        mail.outbox.clear()
+        res = dispatch_solicitation_email(
+            rec,
+            integration=self.integration,
+            actor=self.admin,
+            portal_client=fake_portal,
+            otrs_client=FakeOTRSClient([]),
+            connection_override=mail.get_connection("django.core.mail.backends.locmem.EmailBackend"),
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "already_registered_origin")
+        self.assertEqual(len(mail.outbox), 0)
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.REGISTERED)
+        self.assertEqual(rec.operator_ticket_external, "2026122300099999")
+
+    def test_homologation_email_blocks_operational_mailbox_and_sends_to_controlled_box(self):
+        from aplicativos.integracoes.models import ExternalAPIIntegration
+        from .services.email_service import send_homologation_email
+
+        ExternalAPIIntegration.objects.create(
+            provider=ExternalAPIIntegration.Provider.BREVO,
+            name="Brevo",
+            smtp_secret_ciphertext="test-smtp-cipher",
+            config={"smtp_login": "relay@smtp-brevo.com", "sender_email": "otrs.arionbroker@gmail.com"},
+        )
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="2026991003",
+            recovery_number="2026991003",
+            client_raw="BCO BRASIL",
+            claro_designation="SPO-REAL-3",
+            operator_designation="BL-REAL-3",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        # Blocked operational mailbox
+        blocked = send_homologation_email(rec, test_recipient="atendimento@grupoarion.com.br", actor=self.admin)
+        self.assertFalse(blocked["ok"])
+        self.assertIn("operacional", blocked["message"])
+
+        # Allowed controlled test mailbox without altering REC state
+        mail.outbox.clear()
+        with patch("aplicativos.claro_pbroker.services.email_service.decrypt_external_api_smtp_secret", return_value="smtp-pass"):
+            sent = send_homologation_email(
+                rec,
+                test_recipient="pedro.homolog@example.com",
+                actor=self.admin,
+                connection_override=mail.get_connection("django.core.mail.backends.locmem.EmailBackend"),
+            )
+        self.assertTrue(sent["ok"])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].subject.startswith("[HOMOLOGAÇÃO ARION OPS]"))
+        self.assertEqual(mail.outbox[0].to, ["pedro.homolog@example.com"])
+        self.assertEqual(mail.outbox[0].cc, [])
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_CONFIRMATION)
+        self.assertIsNone(rec.email_sent_at)
+        self.assertIsNone(rec.email_operation_key)
+
+    def test_simulated_records_hidden_by_default_in_real_mode_and_visible_via_filter(self):
+        ClaroPBrokerRecord.objects.create(
+            rec_id="SIM-ARCHIVED-1",
+            recovery_number="SIM-ARCHIVED-1",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            legacy_source="simulation",
+            claro_payload_meta={"simulated": True},
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        ClaroPBrokerRecord.objects.create(
+            rec_id="2026991009",
+            recovery_number="2026991009",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        self.client.force_login(self.admin)
+        resp_default = self.client.get(reverse("claro_pbroker:index"))
+        self.assertEqual(resp_default.status_code, 200)
+        self.assertContains(resp_default, "2026991009")
+        self.assertNotContains(resp_default, "SIM-ARCHIVED-1")
+
+        resp_sim = self.client.get(reverse("claro_pbroker:index") + "?origin=simulated")
+        self.assertEqual(resp_sim.status_code, 200)
+        self.assertContains(resp_sim, "SIM-ARCHIVED-1")
+        self.assertNotContains(resp_sim, "2026991009")
+
+    def test_read_only_real_collection_allowed_while_real_writes_remain_locked(self):
+        client = ClaroPortalClient(
+            username="u",
+            password="p",
+            allow_real_external=False,
+            allow_real_read=True,
+        )
+        # Read guard passes; write guard raises ClaroPBrokerDisabledError
+        client._guard_external_access(write=False)
+        with self.assertRaises(ClaroPBrokerDisabledError):
+            client._guard_external_access(write=True)
+
+    def test_otrs_locator_matches_manual_ci_title_pattern_with_exact_bl(self):
+        from .services.otrs_locator import evaluate_otrs_candidates
+
+        cands = evaluate_otrs_candidates(
+            [
+                {
+                    "ticket_id": 105905,
+                    "ticket_number": "2026122336000141",
+                    "title": "Não Geográficos (Urbanos) - CLARO S.A. - RESTAURAÇÃO - INTERNET - PROJETO DIVERSOS - BL300000097058 - CI: 823509",
+                    "queue_name": "NOC - ATACADO",
+                    "state_name": "open",
+                    "create_time": timezone.now(),
+                    "article_subject": "ABERTURA DE CHAMADO",
+                    "article_from": "nocatacado@grupoarion.com.br",
+                    "article_body": "823509 BL300000097058",
+                },
+                {
+                    "ticket_id": 105111,
+                    "ticket_number": "2026121736000509",
+                    "title": "Projeto BB - CLARO S.A. - BD100000096561 - CI: 80925",
+                    "queue_name": "NOC - ATACADO",
+                    "state_name": "open",
+                    "create_time": timezone.now(),
+                    "article_subject": "abertura",
+                    "article_from": "noc@claro.com.br",
+                    "article_body": "unrelated",
+                },
+            ],
+            rec_id="823509",
+            bl_dados="BL300000097058",
+            sender_hint="arion",
+        )
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0].ticket_number, "2026122336000141")
+        self.assertTrue(cands[0].bl_match)
+
+
+class ClaroPBrokerAutomationAndEligibilityTests(TestCase):
+    """Tests for designation eligibility, table-based email template, sender identity,
+    full automatic operation, ARION OPS automation responsible, and fail-closed pre-checks.
+    """
+
+    def setUp(self):
+        bootstrap_access()
+        self.admin = User.objects.create_superuser(
+            username="pbroker_auto_admin",
+            email="auto-admin@arion.example",
+            password="StrongPassword!123",
+            first_name="Pedro",
+            last_name="Cavalcanti",
+        )
+        self.integration = get_claro_pbroker_integration()
+        self.integration.enabled = True
+        cfg = dict(self.integration.config)
+        cfg.update({
+            "simulation_mode": True,
+            "allow_real_external": False,
+            "operation_mode": "automatic",
+            "email_provider": "brevo_smtp",
+            "max_retries": 3,
+            "otrs_window_minutes": 30,
+        })
+        self.integration.config = cfg
+        self.integration.save()
+        ensure_default_aliases_and_email_configs()
+        ClaroPBrokerEmailConfig.objects.filter(project_code=ClaroPBrokerProject.CORREIOS).update(
+            recipients="atendimento@grupoarion.com.br",
+            cc="nocatacado@grupoarion.com.br",
+            active=True,
+            auto_send_enabled=True,
+        )
+        ClaroPBrokerEmailConfig.objects.filter(project_code=ClaroPBrokerProject.BB).update(
+            recipients="atendimento@grupoarion.com.br",
+            cc="nocatacado@grupoarion.com.br",
+            active=True,
+            auto_send_enabled=False,
+        )
+
+    def _make_item(self, rec_id: str, op_desig: str, *, cliente: str = "ECT", chamado: str = ""):
+        return {
+            "num_recup": rec_id,
+            "designacao": f"SAI/IP/{rec_id[-5:]}",
+            "designacao_operadora": op_desig,
+            "cliente": cliente,
+            "host_interface_status": "down",
+            "status": "A",
+            "sintoma": "LINK WAN INDISPONIVEL OPERANDO PELA CONTINGENCIA",
+            "data_abertura": "2026-12-23 10:00:00",
+            "dh_registro_operadora": "2026-12-23 10:01:00",
+            "atualizacao": "2026-12-23 10:02:00",
+            "chamado_operadora": chamado,
+            "iten_rec": 1,
+            "operador": "Arion Broker",
+            "cf_tm": "CF01",
+        }
+
+    def test_designation_eligibility_valid_and_invalid_patterns(self):
+        from .services.eligibility import evaluate_designation_eligibility
+
+        for raw, expected_pat in (
+            ("BL300000097058", "BL"),
+            ("  bl302131  ", "BL"),
+            ("BD21313", "BD"),
+            ("bd0001393", "BD"),
+            ("CLARO.SP.BLIVR000608", "CLARO_UF"),
+            ("  claro.al.blivr000699 ", "CLARO_UF"),
+        ):
+            res = evaluate_designation_eligibility(raw, check_cmdb=False)
+            self.assertTrue(res.eligible, f"Expected eligible for {raw!r}, got {res}")
+            self.assertEqual(res.matched_pattern, expected_pat)
+
+        for raw in (
+            "ARIONF1073",
+            "ARIONN222",
+            "ARION222",
+            "  arionf1073  ",
+            "",
+            "   ",
+            "SPO/IP/71769",
+            "CLARO.XX.BLIVR000608",
+            "BL302131 EXTRA",
+            "XXBL302131",
+            "BD",
+            "N/A",
+        ):
+            res = evaluate_designation_eligibility(raw, check_cmdb=False)
+            self.assertFalse(res.eligible, f"Expected ineligible for {raw!r}, got {res}")
+            self.assertTrue(res.reason)
+
+    def test_cmdb_correlation_unique_vs_ambiguous_vs_not_found(self):
+        from aplicativos.integracoes.models import CMDBLinkMirror
+        from .services.eligibility import evaluate_designation_eligibility
+
+        CMDBLinkMirror.objects.create(
+            source_config_item_id=99001,
+            source_number="CI-99001",
+            name="Link Unico",
+            designation="BL300000097058",
+            operator_designation="SAI/IP/00003",
+            business_project="Correios",
+            is_present_in_source=True,
+        )
+        CMDBLinkMirror.objects.create(
+            source_config_item_id=99002,
+            source_number="CI-99002",
+            name="Link Dup A",
+            designation="BL50000080011",
+            operator_designation="SPO/IP/11111",
+            business_project="Bradesco",
+            is_present_in_source=True,
+        )
+        CMDBLinkMirror.objects.create(
+            source_config_item_id=99003,
+            source_number="CI-99003",
+            name="Link Dup B",
+            designation="BL50000080011",
+            operator_designation="SPO/IP/22222",
+            business_project="Bradesco",
+            is_present_in_source=True,
+        )
+
+        matched = evaluate_designation_eligibility("BL300000097058", check_cmdb=True)
+        self.assertTrue(matched.eligible)
+        self.assertEqual(matched.cmdb_status, "matched")
+        self.assertFalse(matched.requires_human_review)
+        self.assertEqual(matched.cmdb_link["source_number"], "CI-99001")
+
+        ambiguous = evaluate_designation_eligibility("BL50000080011", check_cmdb=True)
+        self.assertTrue(ambiguous.eligible)
+        self.assertEqual(ambiguous.cmdb_status, "ambiguous")
+        self.assertTrue(ambiguous.requires_human_review)
+
+        missing = evaluate_designation_eligibility("BL999999999999", check_cmdb=True)
+        self.assertTrue(missing.eligible)
+        self.assertEqual(missing.cmdb_status, "not_found")
+        self.assertTrue(missing.requires_human_review)
+
+        # Ineligible collection should transition to BLOCKED_DESIGNATION, while missing CMDB routes to AWAITING_CONFIRMATION
+        client = SimulatedClaroPortalClient(fixtures=[
+            self._make_item("823789", "ARIONF1073", cliente="ECT"),
+            self._make_item("823790", "BL999999999999", cliente="ECT"),
+            self._make_item("823791", "BL300000097058", cliente="ECT"),
+        ])
+        res = persist_collected_recs(client.list_recs(), portal_client=client, integration=self.integration)
+        self.assertEqual(res["created"], 3)
+        self.assertEqual(res["blocked"], 1)
+
+        rec_blocked = ClaroPBrokerRecord.objects.get(rec_id="823789")
+        self.assertEqual(rec_blocked.state, ClaroPBrokerState.BLOCKED_DESIGNATION)
+        self.assertEqual(rec_blocked.last_error_code, "designation_ineligible")
+
+        rec_review = ClaroPBrokerRecord.objects.get(rec_id="823790")
+        self.assertEqual(rec_review.state, ClaroPBrokerState.AWAITING_CONFIRMATION)
+
+        rec_auto = ClaroPBrokerRecord.objects.get(rec_id="823791")
+        self.assertEqual(rec_auto.state, ClaroPBrokerState.AWAITING_SEND)
+
+    def test_ineligible_designation_blocked_across_all_backend_paths_and_views(self):
+        client = SimulatedClaroPortalClient(fixtures=[self._make_item("823789", "ARIONF1073", cliente="ECT")])
+        persist_collected_recs(client.list_recs(), portal_client=client, integration=self.integration)
+        rec = ClaroPBrokerRecord.objects.get(rec_id="823789")
+        self.assertEqual(rec.state, ClaroPBrokerState.BLOCKED_DESIGNATION)
+
+        # 1. Direct email dispatch blocked
+        mail.outbox.clear()
+        send_res = dispatch_solicitation_email(rec, integration=self.integration, origin=ClaroPBrokerOrigin.MANUAL, actor=self.admin)
+        self.assertFalse(send_res["ok"])
+        self.assertEqual(send_res["status"], "blocked_ineligible_designation")
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 2. Direct Claro registration blocked even if ticket number forced manually in DB
+        ClaroPBrokerRecord.objects.filter(pk=rec.pk).update(otrs_ticket_number="2026122399999999")
+        rec.refresh_from_db()
+        reg_res = register_ticket_on_claro(rec, portal_client=client, integration=self.integration, actor=self.admin)
+        self.assertFalse(reg_res["ok"])
+        self.assertEqual(reg_res["status"], "blocked_ineligible_designation")
+
+        # 3. Views (approve_and_send, batch_action, request_reprocess, set_manual_ticket) all block!
+        self.client.force_login(self.admin)
+        self.client.post(reverse("claro_pbroker:approve-send", args=[rec.rec_id]), {"confirm_send": "yes"})
+        self.client.post(reverse("claro_pbroker:batch-action"), {"batch_action": "approve_send", "rec_ids": [rec.rec_id]})
+        self.client.post(reverse("claro_pbroker:reprocess", args=[rec.rec_id]))
+        self.client.post(reverse("claro_pbroker:set-ticket", args=[rec.rec_id]), {"ticket_number": "2026122311111111"})
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.BLOCKED_DESIGNATION)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(ClaroPBrokerJobRequest.objects.filter(target_record=rec).count(), 0)
+
+        # 4. Panel and detail clearly display BLOCKED_DESIGNATION
+        resp_idx = self.client.get(reverse("claro_pbroker:index") + "?origin=all")
+        self.assertContains(resp_idx, "Designação fora do padrão")
+        self.assertContains(resp_idx, "ARIONF1073")
+        resp_det = self.client.get(reverse("claro_pbroker:detail", args=[rec.rec_id]))
+        self.assertContains(resp_det, "Designação fora do padrão")
+        self.assertContains(resp_det, "Disparos automáticos bloqueados")
+
+    def test_sender_identity_is_claro_pbroker_never_qualidade(self):
+        from aplicativos.integracoes.models import ExternalAPIIntegration
+        from django.core.mail import get_connection
+        from .services.email_service import CLARO_PBROKER_SENDER_NAME, send_homologation_email
+
+        ExternalAPIIntegration.objects.create(
+            provider=ExternalAPIIntegration.Provider.BREVO,
+            name="Brevo",
+            enabled=True,
+            smtp_secret_ciphertext="test-smtp-cipher",
+            config={
+                "send_method": "smtp",
+                "smtp_login": "smtp-user@smtp-brevo.com",
+                "sender_name": "ARION OPS - Qualidade",
+                "sender_email": "otrs.arionbroker@gmail.com",
+            },
+        )
+        with patch("aplicativos.claro_pbroker.services.email_service.decrypt_external_api_smtp_secret", return_value="xsmtpsib-dummy"):
+            rec = ClaroPBrokerRecord.objects.create(
+                rec_id="824100",
+                recovery_number="824100",
+                client_raw="ECT",
+                claro_designation="SAI/IP/00003",
+                operator_designation="BL30000079294",
+                project_code=ClaroPBrokerProject.CORREIOS,
+                canonical_project="Correios",
+                state=ClaroPBrokerState.AWAITING_SEND,
+            )
+
+            # Homologation email via Brevo SMTP must use ARION OPS - Claro PBroker, never Qualidade
+            locmem = get_connection("django.core.mail.backends.locmem.EmailBackend")
+            mail.outbox.clear()
+            homolog_res = send_homologation_email(
+                rec,
+                test_recipient="homolog-tester@empresa.example",
+                actor=self.admin,
+                connection_override=locmem,
+            )
+            self.assertTrue(homolog_res["ok"], homolog_res)
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[0].from_email, f"{CLARO_PBROKER_SENDER_NAME} <otrs.arionbroker@gmail.com>")
+            self.assertNotIn("Qualidade", mail.outbox[0].from_email)
+
+            # Real operational dispatch via Brevo SMTP also uses ARION OPS - Claro PBroker
+            cfg = dict(self.integration.config)
+            cfg.update({"simulation_mode": False, "allow_real_external": True, "email_provider": "brevo_smtp"})
+            self.integration.config = cfg
+            self.integration.save()
+
+            fake_portal = SimulatedClaroPortalClient(fixtures=[self._make_item("824100", "BL30000079294")])
+            fake_otrs = FakeOTRSClient([])
+            mail.outbox.clear()
+            op_res = dispatch_solicitation_email(
+                rec,
+                integration=self.integration,
+                origin=ClaroPBrokerOrigin.AUTOMATIC,
+                connection_override=locmem,
+                portal_client=fake_portal,
+                otrs_client=fake_otrs,
+            )
+            self.assertTrue(op_res["ok"], op_res)
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[0].from_email, f"{CLARO_PBROKER_SENDER_NAME} <otrs.arionbroker@gmail.com>")
+            self.assertNotIn("Qualidade", mail.outbox[0].from_email)
+
+    def test_restored_table_based_email_template_inline_css_and_xss_escape(self):
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="638422",
+            recovery_number="638422",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00003",
+            operator_designation="BL30000079294",
+            interface_status="down",
+            symptom="<script>alert(1)</script> LINK WAN INDISPONIVEL",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.AWAITING_SEND,
+        )
+        rendered = render_solicitation_email(rec)
+        html = rendered["html_body"]
+        self.assertIn("<table", html)
+        self.assertNotIn("display: grid", html)
+        self.assertNotIn("display: flex", html)
+        self.assertNotIn("var(--", html)
+        self.assertIn("PROJETO CORREIOS (ECT)", html)
+        self.assertIn("Ver no portal Claro", html)
+        self.assertIn("Gerado automaticamente &middot; ARION OPS", html)
+        self.assertIn("https://pedrocavalcanti.dev/", html)
+        self.assertIn("Pedro Cavalcanti", html)
+        self.assertIn("PC", html)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertLess(len(html.encode("utf-8")), 90000)
+
+    def test_pre_send_reconcile_is_fail_closed_on_claro_and_otrs_failures(self):
+        from aplicativos.integracoes.models import ExternalAPIIntegration
+        from django.core.mail import get_connection
+
+        ExternalAPIIntegration.objects.create(
+            provider=ExternalAPIIntegration.Provider.BREVO,
+            name="Brevo",
+            enabled=True,
+            smtp_secret_ciphertext="test-smtp-cipher",
+            config={
+                "send_method": "smtp",
+                "smtp_login": "smtp-user@smtp-brevo.com",
+                "sender_email": "otrs.arionbroker@gmail.com",
+            },
+        )
+        cfg = dict(self.integration.config)
+        cfg.update({"simulation_mode": False, "allow_real_external": True, "email_provider": "brevo_smtp"})
+        self.integration.config = cfg
+        self.integration.save()
+
+        class FailingPortalClient(SimulatedClaroPortalClient):
+            def get_rec_detail(self, rec_id: str):
+                raise ClaroPBrokerUnavailableError("Portal Claro indisponível no pré-check.")
+
+        class FailingOTRSClient:
+            def find_pbroker_tickets(self, *, rec_id, since, until, limit=25):
+                raise RuntimeError("ServiceUp OTRS timeout")
+
+        with patch("aplicativos.claro_pbroker.services.email_service.decrypt_external_api_smtp_secret", return_value="xsmtpsib-dummy"):
+            rec1 = ClaroPBrokerRecord.objects.create(
+                rec_id="824201",
+                recovery_number="824201",
+                client_raw="ECT",
+                claro_designation="SAI/IP/00201",
+                operator_designation="BL30000080201",
+                project_code=ClaroPBrokerProject.CORREIOS,
+                canonical_project="Correios",
+                state=ClaroPBrokerState.AWAITING_SEND,
+            )
+            locmem = get_connection("django.core.mail.backends.locmem.EmailBackend")
+            mail.outbox.clear()
+            res_claro = dispatch_solicitation_email(
+                rec1,
+                integration=self.integration,
+                connection_override=locmem,
+                portal_client=FailingPortalClient(),
+                otrs_client=FakeOTRSClient([]),
+            )
+            self.assertFalse(res_claro["ok"])
+            self.assertEqual(res_claro["status"], "pre_send_origin_unavailable")
+            self.assertEqual(len(mail.outbox), 0)
+            rec1.refresh_from_db()
+            self.assertIsNone(rec1.email_operation_key)
+            self.assertEqual(rec1.state, ClaroPBrokerState.RECOVERABLE_FAILURE)
+
+            rec2 = ClaroPBrokerRecord.objects.create(
+                rec_id="824202",
+                recovery_number="824202",
+                client_raw="ECT",
+                claro_designation="SAI/IP/00202",
+                operator_designation="BL30000080202",
+                project_code=ClaroPBrokerProject.CORREIOS,
+                canonical_project="Correios",
+                state=ClaroPBrokerState.AWAITING_SEND,
+            )
+            res_otrs = dispatch_solicitation_email(
+                rec2,
+                integration=self.integration,
+                connection_override=locmem,
+                portal_client=SimulatedClaroPortalClient(fixtures=[self._make_item("824202", "BL30000080202")]),
+                otrs_client=FailingOTRSClient(),
+            )
+            self.assertFalse(res_otrs["ok"])
+            self.assertEqual(res_otrs["status"], "pre_send_otrs_unavailable")
+            self.assertEqual(len(mail.outbox), 0)
+            rec2.refresh_from_db()
+            self.assertIsNone(rec2.email_operation_key)
+            self.assertEqual(rec2.state, ClaroPBrokerState.RECOVERABLE_FAILURE)
+
+    def test_full_automatic_cycle_sets_arion_ops_responsible_and_respects_project_flag(self):
+        users_before = User.objects.count()
+        portal = SimulatedClaroPortalClient(fixtures=[
+            self._make_item("824301", "BL30000080301", cliente="ECT"),       # auto_send_enabled=True
+            self._make_item("824302", "BL30000080302", cliente="BCO BRASIL"),  # auto_send_enabled=False
+            self._make_item("824303", "ARIONN222", cliente="ECT"),           # blocked designation
+        ])
+        fake_otrs = FakeOTRSClient([
+            {
+                "ticket_id": 88301,
+                "ticket_number": "2026122300088301",
+                "title": "[CORREIOS (ECT)] - SOLICITAÇÃO DE TRATATIVA - REC: 824301 - BL: BL30000080301",
+                "queue_name": "NOC - ATACADO",
+                "state_name": "new",
+                "create_time": timezone.now(),
+                "article_from": "otrs.arionbroker@gmail.com",
+                "article_body": "REC: 824301 BL: BL30000080301",
+            }
+        ])
+        summary = run_claro_pbroker_cycle(portal_client=portal, otrs_client=fake_otrs, force=True)
+        self.assertEqual(summary["collected_created"], 3)
+        self.assertEqual(summary["collected_blocked"], 1)
+        self.assertEqual(summary["emails_sent"], 1)
+        self.assertEqual(summary["otrs_located"], 1)
+        self.assertEqual(summary["claro_registered"], 1)
+
+        # No fictitious auth_user created for automation
+        self.assertEqual(User.objects.count(), users_before)
+
+        rec_auto = ClaroPBrokerRecord.objects.get(rec_id="824301")
+        self.assertEqual(rec_auto.state, ClaroPBrokerState.REGISTERED)
+        self.assertIsNone(rec_auto.owner)
+        self.assertTrue(rec_auto.is_automated_responsible)
+        self.assertEqual(rec_auto.responsible_display, "ARION OPS — Automação")
+        self.assertEqual(rec_auto.sent_by_label, "ARION OPS — Automação")
+        self.assertEqual(rec_auto.collected_by_label, "ARION OPS — Automação")
+        self.assertTrue(rec_auto.events.filter(action="REGISTERED_SIMULATED", actor_label="ARION OPS — Automação").exists())
+
+        # Project with auto_send_enabled=False stays in AWAITING_CONFIRMATION
+        rec_bb = ClaroPBrokerRecord.objects.get(rec_id="824302")
+        self.assertEqual(rec_bb.state, ClaroPBrokerState.AWAITING_CONFIRMATION)
+
+        # Ineligible designation stays BLOCKED_DESIGNATION
+        rec_inv = ClaroPBrokerRecord.objects.get(rec_id="824303")
+        self.assertEqual(rec_inv.state, ClaroPBrokerState.BLOCKED_DESIGNATION)
+
+        # Panel shows ARION OPS (Automação) and switches to human name when human assumes ownership
+        self.client.force_login(self.admin)
+        resp_before = self.client.get(reverse("claro_pbroker:detail", args=[rec_auto.rec_id]))
+        self.assertContains(resp_before, "ARION OPS")
+        self.assertContains(resp_before, "Automação")
+
+        self.client.post(reverse("claro_pbroker:assign-owner", args=[rec_auto.rec_id]))
+        rec_auto.refresh_from_db()
+        self.assertEqual(rec_auto.owner, self.admin)
+        self.assertFalse(rec_auto.is_automated_responsible)
+        self.assertEqual(rec_auto.responsible_display, "Pedro Cavalcanti")
+
+
+class ClaroPBrokerTemporalCorrelationTests(TestCase):
+    """Focused tests for strict temporal OTRS correlation, UTC normalization,
+    America/Sao_Paulo presentation, unequivocal matching, and no auto-resend on timeout.
+    """
+
+    def setUp(self):
+        bootstrap_access()
+        self.admin = User.objects.create_superuser(
+            username="pbroker_temporal_admin",
+            email="temporal@arion.example",
+            password="StrongPassword!123",
+        )
+        self.integration = get_claro_pbroker_integration()
+        self.integration.enabled = True
+        cfg = dict(self.integration.config)
+        cfg.update({
+            "simulation_mode": True,
+            "allow_real_external": False,
+            "operation_mode": "automatic",
+            "otrs_window_minutes": 30,
+        })
+        self.integration.config = cfg
+        self.integration.save()
+        ensure_default_aliases_and_email_configs()
+        ClaroPBrokerEmailConfig.objects.filter(project_code=ClaroPBrokerProject.CORREIOS).update(
+            recipients="atendimento@grupoarion.com.br",
+            cc="nocatacado@grupoarion.com.br",
+            active=True,
+            auto_send_enabled=True,
+        )
+
+    def test_utc_normalization_and_america_sao_paulo_presentation(self):
+        from datetime import datetime, timezone as dt_timezone
+        from .clients.claro_portal import parse_portal_datetime
+        from .services.otrs_locator import format_datetime_sp, normalize_datetime_utc
+
+        # Naive Claro/OTRS timestamp (Brasília 10:15:00) normalizes to UTC 13:15:00+00:00
+        dt_portal = parse_portal_datetime("2026-12-23 10:15:00")
+        self.assertEqual(dt_portal.tzinfo, dt_timezone.utc)
+        self.assertEqual(dt_portal, datetime(2026, 12, 23, 13, 15, 0, tzinfo=dt_timezone.utc))
+        self.assertEqual(format_datetime_sp(dt_portal), "23/12/2026 10:15:00")
+
+        dt_otrs = normalize_datetime_utc("2026-12-23 10:20:30")
+        self.assertEqual(dt_otrs, datetime(2026, 12, 23, 13, 20, 30, tzinfo=dt_timezone.utc))
+        self.assertEqual(format_datetime_sp(dt_otrs), "23/12/2026 10:20:30")
+
+    def test_post_send_window_rejects_old_ticket_and_confirms_unequivocal_in_window(self):
+        from datetime import datetime, timezone as dt_timezone
+        from .services.otrs_locator import compute_post_send_window
+
+        sent_utc = datetime(2026, 12, 23, 14, 0, 0, tzinfo=dt_timezone.utc)
+        now_utc = datetime(2026, 12, 23, 14, 5, 0, tzinfo=dt_timezone.utc)
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="825001",
+            recovery_number="825001",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00501",
+            operator_designation="BL300000825001",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.AWAITING_OTRS_TICKET,
+            portal_opened_at=datetime(2026, 12, 23, 13, 30, 0, tzinfo=dt_timezone.utc),
+            email_sent_at=sent_utc,
+            email_operation_key="PBK-825001-UNIQUEOP01",
+        )
+        since_utc, until_utc, deadline_utc = compute_post_send_window(rec, window_minutes=30, now=now_utc)
+        self.assertEqual(since_utc, datetime(2026, 12, 23, 13, 58, 0, tzinfo=dt_timezone.utc))
+        self.assertEqual(deadline_utc, datetime(2026, 12, 23, 14, 30, 0, tzinfo=dt_timezone.utc))
+        self.assertLessEqual(until_utc, deadline_utc + timedelta(minutes=2))
+
+        # Ticket created 15 minutes BEFORE email send (outside clock skew tolerance) MUST NOT auto-link!
+        old_otrs = FakeOTRSClient([{
+            "ticket_id": 70001,
+            "ticket_number": "2026122300070001",
+            "title": "[CORREIOS (ECT)] - SOLICITAÇÃO DE TRATATIVA - REC: 825001 - BL: BL300000825001",
+            "queue_name": "NOC - ATACADO",
+            "state_name": "open",
+            "create_time": datetime(2026, 12, 23, 13, 45, 0, tzinfo=dt_timezone.utc),
+            "article_body": "REC: 825001 BL: BL300000825001",
+        }])
+        res_old = locate_otrs_ticket_for_record(rec, otrs_client=old_otrs, simulation_mode=False, now=now_utc)
+        self.assertEqual(res_old["status"], "unconfirmed")
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.NEEDS_INTERVENTION)
+        self.assertEqual(rec.otrs_ticket_number, "")
+
+        # Reset state and provide ticket inside window matching unique operation_id -> unequivocal!
+        rec.state = ClaroPBrokerState.AWAITING_OTRS_TICKET
+        rec.save(update_fields=("state",))
+        opened_otrs_utc = datetime(2026, 12, 23, 14, 2, 15, tzinfo=dt_timezone.utc)
+        valid_otrs = FakeOTRSClient([{
+            "ticket_id": 70002,
+            "ticket_number": "2026122300070002",
+            "title": "[CORREIOS (ECT)] - SOLICITAÇÃO DE TRATATIVA - REC: 825001 - BL: BL300000825001",
+            "queue_name": "NOC - ATACADO",
+            "state_name": "new",
+            "create_time": opened_otrs_utc,
+            "article_body": "Rec ID 825001 BL300000825001 Ref. operacional: PBK-825001-UNIQUEOP01",
+        }])
+        res_ok = locate_otrs_ticket_for_record(rec, otrs_client=valid_otrs, simulation_mode=False, now=now_utc)
+        self.assertEqual(res_ok["status"], "located")
+        rec.refresh_from_db()
+        self.assertEqual(rec.otrs_ticket_number, "2026122300070002")
+        self.assertEqual(rec.otrs_ticket_opened_at, opened_otrs_utc)
+        self.assertIsNotNone(rec.otrs_located_at)
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_CLARO_REGISTRATION)
+
+        # UI detail displays OTRS ticket opening time in America/Sao_Paulo (11:02:15)
+        self.client.force_login(self.admin)
+        resp = self.client.get(reverse("claro_pbroker:detail", args=[rec.rec_id]))
+        self.assertContains(resp, "Abertura do Ticket OTRS (Brasília)")
+        self.assertContains(resp, "23/12/2026 11:02:15")
+
+    def test_partial_rec_unconfirmed_rec_only_and_bl_divergence_never_auto_link(self):
+        from datetime import datetime, timezone as dt_timezone
+        from .services.otrs_locator import classify_otrs_candidates
+
+        t0 = datetime(2026, 12, 23, 14, 0, 0, tzinfo=dt_timezone.utc)
+        t1 = datetime(2026, 12, 23, 14, 30, 0, tzinfo=dt_timezone.utc)
+
+        # 1. Partial REC match (8250019 != 825001) -> none
+        decision, chosen, cands, _ = classify_otrs_candidates(
+            [{
+                "ticket_id": 1,
+                "ticket_number": "2026122300000001",
+                "title": "REC: 8250019 - BL300000825001",
+                "create_time": t0 + timedelta(minutes=2),
+                "article_body": "REC: 8250019 BL300000825001",
+            }],
+            rec_id="825001",
+            bl_dados="BL300000825001",
+            since=t0,
+            until=t1,
+        )
+        self.assertEqual(decision, "none")
+        self.assertIsNone(chosen)
+
+        # 2. Exact REC only (no BL and no operation_id corroboration) -> divergent_or_unconfirmed
+        decision, chosen, cands, _ = classify_otrs_candidates(
+            [{
+                "ticket_id": 2,
+                "ticket_number": "2026122300000002",
+                "title": "Tratativa REC: 825001",
+                "create_time": t0 + timedelta(minutes=2),
+                "article_body": "Apenas mencionou REC: 825001 sem designação",
+            }],
+            rec_id="825001",
+            bl_dados="BL300000825001",
+            since=t0,
+            until=t1,
+        )
+        self.assertEqual(decision, "divergent_or_unconfirmed")
+        self.assertIsNone(chosen)
+        self.assertEqual(len(cands), 1)
+
+        # 3. Exact REC but divergent BL -> bl_conflict=True -> divergent_or_unconfirmed
+        decision, chosen, cands, _ = classify_otrs_candidates(
+            [{
+                "ticket_id": 3,
+                "ticket_number": "2026122300000003",
+                "title": "REC: 825001 - BL999999999999",
+                "create_time": t0 + timedelta(minutes=2),
+                "article_body": "REC: 825001 circuito BL999999999999",
+            }],
+            rec_id="825001",
+            bl_dados="BL300000825001",
+            since=t0,
+            until=t1,
+        )
+        self.assertEqual(decision, "divergent_or_unconfirmed")
+        self.assertIsNone(chosen)
+        self.assertTrue(cands[0].bl_conflict)
+
+    def test_multiple_candidates_never_pick_first_or_latest_and_operation_id_disambiguates(self):
+        from datetime import datetime, timezone as dt_timezone
+        from .services.otrs_locator import classify_otrs_candidates
+
+        t0 = datetime(2026, 12, 23, 14, 0, 0, tzinfo=dt_timezone.utc)
+        t1 = datetime(2026, 12, 23, 14, 30, 0, tzinfo=dt_timezone.utc)
+        rows = [
+            {
+                "ticket_id": 10,
+                "ticket_number": "2026122300000010",
+                "title": "REC: 825002 - BL300000825002",
+                "create_time": t0 + timedelta(minutes=1),
+                "article_body": "REC: 825002 BL300000825002",
+            },
+            {
+                "ticket_id": 11,
+                "ticket_number": "2026122300000011",
+                "title": "REC: 825002 - BL300000825002",
+                "create_time": t0 + timedelta(minutes=3),
+                "article_body": "REC: 825002 BL300000825002 Ref. operacional: PBK-825002-OPXYZ",
+            },
+        ]
+        # Without operation_id -> ambiguous (never picks first or latest!)
+        dec_amb, chosen_amb, _, _ = classify_otrs_candidates(
+            rows, rec_id="825002", bl_dados="BL300000825002", since=t0, until=t1,
+        )
+        self.assertEqual(dec_amb, "ambiguous")
+        self.assertIsNone(chosen_amb)
+
+        # With unique operation_id matching ticket 11 -> unequivocal!
+        dec_ok, chosen_ok, _, _ = classify_otrs_candidates(
+            rows,
+            rec_id="825002",
+            bl_dados="BL300000825002",
+            operation_id="PBK-825002-OPXYZ",
+            since=t0,
+            until=t1,
+        )
+        self.assertEqual(dec_ok, "unequivocal")
+        self.assertIsNotNone(chosen_ok)
+        self.assertEqual(chosen_ok.ticket_number, "2026122300000011")
+
+    def test_pre_send_reconcile_uses_portal_opened_window_and_registration_requires_unequivocal(self):
+        from datetime import datetime, timezone as dt_timezone
+        from .services.otrs_locator import compute_pre_send_window
+
+        opened_utc = datetime(2026, 12, 23, 12, 0, 0, tzinfo=dt_timezone.utc)
+        now_utc = datetime(2026, 12, 23, 13, 0, 0, tzinfo=dt_timezone.utc)
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="825003",
+            recovery_number="825003",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00503",
+            operator_designation="BL300000825003",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            portal_opened_at=opened_utc,
+            state=ClaroPBrokerState.AWAITING_CLARO_REGISTRATION,
+            otrs_ticket_number="2026122300077001",
+            otrs_candidates=[
+                {"ticket_number": "2026122300077001"},
+                {"ticket_number": "2026122300077002"},
+            ],
+            claro_payload_meta={"otrs_correlation": {"status": "ambiguous", "mode": "post_send"}},
+        )
+        since_utc, until_utc = compute_pre_send_window(rec, now=now_utc)
+        self.assertEqual(since_utc, datetime(2026, 12, 23, 11, 30, 0, tzinfo=dt_timezone.utc))
+        self.assertEqual(until_utc, datetime(2026, 12, 23, 13, 2, 0, tzinfo=dt_timezone.utc))
+
+        # Registration MUST block when OTRS correlation is not unequivocal!
+        portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "825003",
+            "chamado_operadora": "",
+        }])
+        reg_res = register_ticket_on_claro(rec, portal_client=portal, integration=self.integration)
+        self.assertFalse(reg_res["ok"])
+        self.assertEqual(reg_res["status"], "correlation_not_unequivocal")
+        self.assertEqual(len(portal.submitted_payloads), 0)
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.NEEDS_INTERVENTION)
+
+    def test_expired_otrs_window_never_auto_resends_email(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        sent_utc = timezone.now().astimezone(dt_timezone.utc) - timedelta(minutes=45)
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="825004",
+            recovery_number="825004",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00504",
+            operator_designation="BL300000825004",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.AWAITING_OTRS_TICKET,
+            email_sent_at=sent_utc,
+            email_operation_key="PBK-825004-NOAUTO",
+        )
+        loc = locate_otrs_ticket_for_record(
+            rec,
+            otrs_client=FakeOTRSClient([]),
+            window_minutes=30,
+            simulation_mode=False,
+        )
+        self.assertEqual(loc["status"], "expired")
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.NEEDS_INTERVENTION)
+        self.assertEqual(rec.last_error_code, "otrs_window_expired")
+        self.assertEqual(rec.email_operation_key, "PBK-825004-NOAUTO")
+        self.assertIsNotNone(rec.email_sent_at)
+
+        # Subsequent worker cycle and direct dispatch MUST NOT auto-resend!
+        mail.outbox.clear()
+        summary = run_claro_pbroker_cycle(
+            portal_client=SimulatedClaroPortalClient(fixtures=[]),
+            otrs_client=FakeOTRSClient([]),
+            force=True,
+        )
+        self.assertEqual(summary["emails_sent"], 0)
+        resend = dispatch_solicitation_email(rec, integration=self.integration)
+        self.assertFalse(resend["ok"])
+        self.assertEqual(resend["status"], "duplicate_prevented")
+        self.assertEqual(len(mail.outbox), 0)
+
+
+class ClaroPBrokerFinalCorrectionsTests(TestCase):
+    """Focused tests for HTTP 500 payload/unwrap fixes, origin updates, CMDB duplicates, divergence, and clock skew."""
+
+    def setUp(self):
+        self.integration = get_claro_pbroker_integration()
+        self.integration.enabled = True
+        cfg = dict(self.integration.config)
+        cfg.update({
+            "simulation_mode": True,
+            "allow_real_external": False,
+            "operation_mode": "automatic",
+            "require_confirmation_diversos": False,
+            "max_retries": 3,
+            "otrs_window_minutes": 30,
+        })
+        self.integration.config = cfg
+        self.integration.save()
+        ensure_default_aliases_and_email_configs()
+        for code in (
+            ClaroPBrokerProject.BB,
+            ClaroPBrokerProject.CAIXA,
+            ClaroPBrokerProject.CORREIOS,
+            ClaroPBrokerProject.CARREFOUR,
+            ClaroPBrokerProject.DIVERSOS,
+        ):
+            ClaroPBrokerEmailConfig.objects.filter(project_code=code).update(
+                recipients=f"{code.lower()}-fila@empresa.example",
+                cc="noc@empresa.example",
+                active=True,
+                auto_send_enabled=True,
+            )
+
+    def test_unwrap_ticket_envelope_and_build_full_spa_payload(self):
+        from .clients.claro_portal import (
+            PAYLOAD_ALL_FIELDS,
+            build_registration_payload,
+            unwrap_rec_detail,
+        )
+
+        envelope = {
+            "ticket": {
+                "num_recup": "824266",
+                "item_rec": 2,
+                "num_bilhete_item_ot": 2,
+                "designacao": "PKS/IP/00116",
+                "data_abertura": "2026-12-23 12:47:00",
+                "dh_previsao": None,
+                "dh_registro_operadora": "2026-12-23 12:53:18",
+                "nome_cliente": "BCO BRASIL",
+                "chamado_operadora": None,
+                "operadora": "ARION",
+                "cf_tm": "DP/CPE /CM /PST/",
+                "acesso_lp_claro": "BD100000101933",
+                "designacao_operadora": "BD100000101933",
+            },
+            "historico_observacoes": [],
+        }
+        unwrapped = unwrap_rec_detail(envelope)
+        self.assertEqual(unwrapped["num_recup"], "824266")
+        self.assertEqual(unwrapped["item_rec"], 2)
+        self.assertEqual(unwrapped["num_bilhete_item_ot"], 2)
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="824266",
+            recovery_number="824266",
+            client_raw="BCO BRASIL",
+            claro_designation="PKS/IP/00116",
+            operator_designation="BD100000101933",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CLARO_REGISTRATION,
+            otrs_ticket_number="2026122336000301",
+        )
+        payload = build_registration_payload(
+            rec,
+            "2026122336000301",
+            api_data=envelope,
+            operator_name="NOC ARION",
+            company="ARION",
+        )
+        for field in PAYLOAD_ALL_FIELDS:
+            self.assertIn(field, payload)
+        self.assertEqual(payload["item_rec"], 2)
+        self.assertEqual(payload["iten_rec"], 2)
+        self.assertEqual(payload["empresa"], "ARION")
+        self.assertEqual(payload["empresa_nome"], "ARION")
+        self.assertEqual(payload["operador"], "NOC ARION")
+        self.assertEqual(payload["data_abertura"], "2026-12-23 12:47:00")
+        self.assertEqual(payload["dh_registro_operadora"], "2026-12-23 12:53")
+        self.assertEqual(payload["data_retroativa"], "2026-12-23 12:53:18")
+        self.assertEqual(payload["lp"], "BD100000101933")
+        self.assertEqual(payload["desig"], "PKS/IP/00116")
+        self.assertEqual(payload["razao_social"], "BCO BRASIL")
+        self.assertEqual(payload["cf_tm"], "DP/CPE /CM /PST/")
+
+    def test_http_500_records_sanitized_diagnostic_and_rereads_before_failing(self):
+        import json as _json
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="824266",
+            recovery_number="824266",
+            client_raw="BCO BRASIL",
+            claro_designation="PKS/IP/00116",
+            operator_designation="BD100000101933",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CLARO_REGISTRATION,
+            otrs_ticket_number="2026122336000301",
+            claro_payload_meta={"otrs_correlation": {"status": "unequivocal", "mode": "post_send"}},
+        )
+        calls = []
+
+        def fake_http(*, method, url, payload, headers, timeout):
+            calls.append((method, url, payload))
+            if method == "GET" and url.endswith("/tickets/824266"):
+                return HTTPResponseData(
+                    200,
+                    _json.dumps({
+                        "ticket": {
+                            "num_recup": "824266",
+                            "item_rec": 2,
+                            "num_bilhete_item_ot": 2,
+                            "data_abertura": "2026-12-23 12:47:00",
+                            "dh_registro_operadora": "2026-12-23 12:53:18",
+                            "operadora": "ARION",
+                            "nome_cliente": "BCO BRASIL",
+                            "designacao": "PKS/IP/00116",
+                            "acesso_lp_claro": "BD100000101933",
+                            "cf_tm": "DP/CPE /CM /PST/",
+                            "chamado_operadora": None,
+                        },
+                        "historico_observacoes": [],
+                    }),
+                )
+            if method == "POST" and url.endswith("/tickets/edit/"):
+                return HTTPResponseData(
+                    500,
+                    _json.dumps({
+                        "message": "SQLSTATE[23000]: Integrity constraint violation Bearer secret_tok_123",
+                        "exception": "QueryException",
+                    }),
+                )
+            return HTTPResponseData(200, "{}")
+
+        client = ClaroPortalClient(
+            username="user",
+            password="pwd",
+            http_requester=fake_http,
+            login_transport=lambda *a: "tok-test",
+            sleep_fn=lambda _: None,
+        )
+        res = register_ticket_on_claro(rec, portal_client=client, integration=self.integration)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "error")
+        # GET pre-check + POST edit + GET defensive re-read
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
+        post_payload = calls[1][2]
+        self.assertEqual(post_payload["item_rec"], 2)
+        self.assertEqual(post_payload["iten_rec"], 2)
+        self.assertEqual(post_payload["data_retroativa"], "2026-12-23 12:53:18")
+        fail_event = rec.events.filter(action="RECOVERABLE_FAILURE").first()
+        self.assertIsNotNone(fail_event)
+        diag = fail_event.metadata.get("claro_diagnostic", {})
+        self.assertEqual(diag.get("http_status"), 500)
+        self.assertIn("SQLSTATE", diag.get("api_message", ""))
+        self.assertNotIn("secret_tok_123", str(diag))
+
+    def test_pre_check_confirms_existing_ticket_from_ticket_envelope_without_post(self):
+        import json as _json
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="824266",
+            recovery_number="824266",
+            client_raw="BCO BRASIL",
+            claro_designation="PKS/IP/00116",
+            operator_designation="BD100000101933",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CLARO_REGISTRATION,
+            otrs_ticket_number="2026122336000301",
+            claro_payload_meta={"otrs_correlation": {"status": "unequivocal", "mode": "post_send"}},
+        )
+        post_calls = []
+
+        def fake_http(*, method, url, payload, headers, timeout):
+            if method == "POST":
+                post_calls.append(url)
+            if method == "GET" and url.endswith("/tickets/824266"):
+                return HTTPResponseData(
+                    200,
+                    _json.dumps({
+                        "ticket": {
+                            "num_recup": "824266",
+                            "chamado_operadora": "2026122336000301",
+                        },
+                        "historico_observacoes": [],
+                    }),
+                )
+            return HTTPResponseData(200, "{}")
+
+        client = ClaroPortalClient(
+            username="user",
+            password="pwd",
+            http_requester=fake_http,
+            login_transport=lambda *a: "tok-test",
+            sleep_fn=lambda _: None,
+        )
+        res = register_ticket_on_claro(rec, portal_client=client, integration=self.integration)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(post_calls), 0)
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.REGISTERED)
+        self.assertEqual(rec.registration_origin_kind, "origin_preexisting")
+
+    def test_blocked_rec_updates_when_origin_corrects_designation_and_releases_flow(self):
+        from aplicativos.integracoes.models import CMDBLinkMirror, CMDBOperatorMirror
+
+        op = CMDBOperatorMirror.objects.create(source_config_item_id="5001", source_number="OP-5001", name="PROXXIMA")
+        CMDBLinkMirror.objects.create(
+            source_config_item_id="3493",
+            source_number="36131003581",
+            name="FUST - CLARO.RN.BLIVR001073",
+            business_project="Fust",
+            designation="CLARO.RN.BLIVR001073",
+            operator=op,
+            deployment_state="Operacional",
+            deployment_state_type="productive",
+            is_present_in_source=True,
+        )
+        # Switch integration to real-like mode (simulation_mode=False) to verify simulated-send cleanup
+        cfg = dict(self.integration.config)
+        cfg["simulation_mode"] = False
+        self.integration.config = cfg
+        self.integration.save()
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="823789",
+            recovery_number="823789",
+            client_raw="MDCOMUNICACOES",
+            claro_designation="CAY/IP/00126",
+            operator_designation="ARIONF1073",
+            project_code=ClaroPBrokerProject.DIVERSOS,
+            canonical_project="Diversos",
+            state=ClaroPBrokerState.BLOCKED_DESIGNATION,
+            email_sent_at=timezone.now() - timedelta(minutes=30),
+            email_operation_key="PBK-823789-SIMOLD",
+            last_error="Designação 'ARIONF1073' fora do padrão.",
+            last_error_code="designation_ineligible",
+        )
+        ClaroPBrokerEmailDispatch.objects.create(
+            record=rec,
+            operation_id="PBK-823789-SIMOLD",
+            subject="[DIVERSOS] - REC: 823789",
+            provider_mode=ClaroPBrokerEmailDispatch.ProviderMode.SIMULATED,
+            status=ClaroPBrokerEmailDispatch.Status.SIMULATED,
+        )
+
+        raw_updated = [{
+            "num_recup": "823789",
+            "designacao": "CAY/IP/00126",
+            "designacao_operadora": "CLARO.RN.BLIVR001073",
+            "acesso_lp_claro": "CLARO.RN.BLIVR001073",
+            "cliente": "MDCOMUNICACOES",
+            "operadora": "ARION",
+            "item_rec": 2,
+            "chamado_operadora": None,
+            "data_abertura": "2026-12-23 10:37:00",
+            "dh_registro_operadora": "2026-12-23 11:03:37",
+        }]
+        fake_otrs = FakeOTRSClient([])
+        res = persist_collected_recs(raw_updated, otrs_client=fake_otrs, integration=self.integration)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(fake_otrs.queries, 1)
+
+        rec.refresh_from_db()
+        self.assertEqual(rec.operator_designation, "CLARO.RN.BLIVR001073")
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_SEND)
+        self.assertIsNone(rec.email_sent_at)
+        self.assertIsNone(rec.email_operation_key)
+        self.assertEqual(rec.last_error_code, "")
+        self.assertEqual(len(rec.designation_history), 1)
+        self.assertEqual(rec.designation_history[0]["previous"], "ARIONF1073")
+        self.assertEqual(rec.designation_history[0]["new"], "CLARO.RN.BLIVR001073")
+        self.assertTrue(rec.events.filter(action="ORIGIN_DESIGNATION_UPDATED").exists())
+
+    def test_cmdb_duplicate_cis_same_circuit_auto_releases_awaiting_confirmation(self):
+        from aplicativos.integracoes.models import CMDBLinkMirror, CMDBOperatorMirror
+
+        op = CMDBOperatorMirror.objects.create(source_config_item_id="5002", source_number="OP-5002", name="SPEED TELECOM")
+        CMDBLinkMirror.objects.create(
+            source_config_item_id="7423",
+            source_number="36131002468",
+            name="BANCO DO BRASIL - BD100000100843",
+            business_project="Banco do Brasil",
+            designation="BD100000100843",
+            operator=op,
+            city="MONTANHA",
+            state="ES",
+            circuit="2445530",
+            deployment_state="Operacional",
+            deployment_state_type="productive",
+            is_present_in_source=True,
+        )
+        CMDBLinkMirror.objects.create(
+            source_config_item_id="9860",
+            source_number="36131002951",
+            name="BANCO DO BRASIL - BD100000100843",
+            business_project="Banco do Brasil",
+            designation="BD100000100843",
+            operator=op,
+            city="MONTANHA",
+            state="ES",
+            circuit="2445530",
+            deployment_state="Operacional",
+            deployment_state_type="productive",
+            is_present_in_source=True,
+        )
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="824260",
+            recovery_number="824260",
+            client_raw="BCO BRASIL",
+            claro_designation="MOA/IP/00119",
+            operator_designation="BD100000100843",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        raw_items = [{
+            "num_recup": "824260",
+            "designacao": "MOA/IP/00119",
+            "designacao_operadora": "BD100000100843",
+            "cliente": "BCO BRASIL",
+            "operadora": "ARION",
+            "item_rec": 1,
+            "chamado_operadora": None,
+            "data_abertura": "2026-12-23 12:45:00",
+            "dh_registro_operadora": "2026-12-23 12:53:18",
+        }]
+        res = persist_collected_recs(raw_items, integration=self.integration)
+        self.assertEqual(res["updated"], 1)
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_SEND)
+        self.assertTrue(rec.events.filter(action="AUTO_RELEASED_FOR_SEND").exists())
+
+        # Genuine conflict across DIFFERENT projects in CMDB MUST still require human review!
+        op2 = CMDBOperatorMirror.objects.create(source_config_item_id="5003", source_number="OP-5003", name="OUTRA ISP")
+        CMDBLinkMirror.objects.create(
+            source_config_item_id="9991",
+            source_number="36131009991",
+            name="CARREFOUR - BD100000999999",
+            business_project="Carrefour",
+            designation="BD100000999999",
+            operator=op,
+            city="SAO PAULO",
+            state="SP",
+            deployment_state="Operacional",
+            deployment_state_type="productive",
+            is_present_in_source=True,
+        )
+        CMDBLinkMirror.objects.create(
+            source_config_item_id="9992",
+            source_number="36131009992",
+            name="CAIXA - BD100000999999",
+            business_project="Caixa Econômica",
+            designation="BD100000999999",
+            operator=op2,
+            city="CURITIBA",
+            state="PR",
+            deployment_state="Operacional",
+            deployment_state_type="productive",
+            is_present_in_source=True,
+        )
+        from .services.eligibility import evaluate_designation_eligibility
+        elig_conflict = evaluate_designation_eligibility("BD100000999999", check_cmdb=True)
+        self.assertTrue(elig_conflict.eligible)
+        self.assertEqual(elig_conflict.cmdb_status, "ambiguous")
+        self.assertTrue(elig_conflict.requires_human_review)
+
+    def test_divergence_between_otrs_and_claro_routes_to_intervention_without_overwriting(self):
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="823875",
+            recovery_number="823875",
+            client_raw="PMSP/SMG/PROD",
+            claro_designation="SPO/IP/87376",
+            operator_designation="BL150000085863",
+            project_code=ClaroPBrokerProject.DIVERSOS,
+            canonical_project="Diversos",
+            state=ClaroPBrokerState.REGISTERED,
+            otrs_ticket_number="2026122336000266",
+            operator_ticket_external="350259",
+            claro_payload_meta={"otrs_correlation": {"status": "unequivocal", "mode": "post_send"}},
+        )
+        self.assertTrue(rec.has_ticket_divergence)
+        self.assertEqual(rec.registration_origin_kind, "divergence")
+
+        raw_items = [{
+            "num_recup": "823875",
+            "designacao": "SPO/IP/87376",
+            "designacao_operadora": "BL150000085863",
+            "cliente": "PMSP/SMG/PROD",
+            "operadora": "ARION",
+            "item_rec": 3,
+            "chamado_operadora": "350259",
+        }]
+        res = persist_collected_recs(raw_items, integration=self.integration)
+        self.assertEqual(res["updated"], 1)
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.NEEDS_INTERVENTION)
+        self.assertEqual(rec.last_error_code, "claro_ticket_conflict")
+        self.assertEqual(rec.operator_ticket_external, "350259")
+        self.assertEqual(rec.otrs_ticket_number, "2026122336000266")
+        self.assertEqual(rec.registration_origin_kind, "divergence")
+        self.assertTrue(rec.events.filter(action="EXTERNAL_TICKET_DIVERGENCE").exists())
+
+        # Attempting registration MUST NOT overwrite 350259!
+        portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "823875",
+            "chamado_operadora": "350259",
+        }])
+        reg_res = register_ticket_on_claro(rec, portal_client=portal, integration=self.integration)
+        self.assertFalse(reg_res["ok"])
+        self.assertEqual(reg_res["status"], "conflict")
+        self.assertEqual(len(portal.submitted_payloads), 0)
+
+    def test_temporal_consistency_preserves_2min_skew_and_records_clock_delta(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        sent_utc = datetime(2026, 12, 23, 15, 52, 21, tzinfo=dt_timezone.utc)
+        now_utc = datetime(2026, 12, 23, 15, 59, 50, tzinfo=dt_timezone.utc)
+        otrs_opened_utc = datetime(2026, 12, 23, 16, 0, 23, tzinfo=dt_timezone.utc)  # +33s ahead
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="824266",
+            recovery_number="824266",
+            client_raw="BCO BRASIL",
+            claro_designation="PKS/IP/00116",
+            operator_designation="BD100000101933",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.AWAITING_OTRS_TICKET,
+            email_sent_at=sent_utc,
+            email_operation_key="PBK-824266-B9F4CF513308",
+        )
+        fake_otrs = FakeOTRSClient([{
+            "ticket_id": 105921,
+            "ticket_number": "2026122336000301",
+            "title": "[BANCO DO BRASIL] - SOLICITAÇÃO DE TRATATIVA - REC: 824266 - BL: BD100000101933",
+            "queue_name": "ATENDIMENTO",
+            "state_name": "new",
+            "create_time": otrs_opened_utc,
+            "article_from": "arion@empresa.example",
+            "article_body": "REC: 824266 BL: BD100000101933 PBK-824266-B9F4CF513308",
+        }])
+        loc = locate_otrs_ticket_for_record(
+            rec,
+            otrs_client=fake_otrs,
+            window_minutes=30,
+            simulation_mode=False,
+            now=now_utc,
+        )
+        self.assertEqual(loc["status"], "located")
+        rec.refresh_from_db()
+        corr = rec.claro_payload_meta.get("otrs_correlation", {})
+        self.assertEqual(corr.get("clock_delta_seconds"), 33.0)
+
+
+class ClaroPBrokerRelease143Tests(TestCase):
+    """Focused tests for Release 1.4.3:
+    - Manual email resend with justification, permission, OTRS/Claro pre-check & REGISTER-failure guard;
+    - Non-standard designations (ARIONF1073/ARIONN222) blocked automatically, manual exceptional override only;
+    - Granular RBAC permissions enforced in backend views;
+    - Default routing for all 5 projects including Diversos.
+    """
+
+    def setUp(self):
+        bootstrap_access()
+        self.admin = User.objects.create_superuser(
+            username="pbroker_143_admin",
+            email="admin143@arion.example",
+            password="StrongPassword!123",
+        )
+        self.viewer = User.objects.create_user(
+            username="pbroker_143_viewer",
+            email="viewer143@arion.example",
+            password="StrongPassword!123",
+        )
+        self.scope_group = Group.objects.create(name="PBroker 143 Test Scope All")
+        GroupDataScope.objects.create(group=self.scope_group, mode=GroupDataScope.Mode.ALL)
+        self.viewer.groups.add(self.scope_group)
+        self.viewer.user_permissions.add(
+            Permission.objects.get(codename="access_pbroker_panel"),
+            Permission.objects.get(codename="view_pbroker_recs"),
+        )
+        self.operator = User.objects.create_user(
+            username="pbroker_143_operator",
+            email="op143@arion.example",
+            password="StrongPassword!123",
+        )
+        self.operator.groups.add(self.scope_group)
+        self.operator.user_permissions.add(
+            Permission.objects.get(codename="access_pbroker_panel"),
+            Permission.objects.get(codename="view_pbroker_recs"),
+            Permission.objects.get(codename="send_pbroker_email"),
+        )
+        self.integration = get_claro_pbroker_integration()
+        self.integration.enabled = True
+        cfg = dict(self.integration.config)
+        cfg.update({
+            "simulation_mode": True,
+            "allow_real_external": False,
+            "operation_mode": "automatic",
+            "otrs_window_minutes": 30,
+        })
+        self.integration.config = cfg
+        self.integration.save()
+        ensure_default_aliases_and_email_configs()
+
+    def test_default_email_configs_include_all_five_projects_with_default_recipients(self):
+        configs = {c.project_code: c for c in ClaroPBrokerEmailConfig.objects.all()}
+        self.assertEqual(len(configs), 5)
+        self.assertIn(ClaroPBrokerProject.DIVERSOS, configs)
+        for code, cfg in configs.items():
+            self.assertEqual(cfg.recipients, "atendimento@grupoarion.com.br")
+            self.assertEqual(cfg.cc, "nocatacado@grupoarion.com.br")
+            self.assertTrue(cfg.active)
+            self.assertTrue(cfg.auto_send_enabled)
+
+    def test_resend_blocks_when_register_failed_or_ticket_already_exists_and_reconciles_existing_otrs(self):
+        from .services.email_service import resend_solicitation_email
+
+        # 1. Claro REGISTER failure MUST NEVER allow email resend
+        rec_reg_fail = ClaroPBrokerRecord.objects.create(
+            rec_id="829001",
+            recovery_number="829001",
+            client_raw="BCO BRASIL",
+            claro_designation="PKS/IP/00901",
+            operator_designation="BD100000109901",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.RECOVERABLE_FAILURE,
+            failed_stage=ClaroPBrokerRecord.FailedStage.REGISTER,
+            email_operation_key="PBK-829001-INITIAL01",
+            email_sent_at=timezone.now() - timedelta(minutes=10),
+        )
+        res_reg = resend_solicitation_email(
+            rec_reg_fail,
+            actor=self.admin,
+            justification="Tentativa indevida após erro de registro na Claro",
+            integration=self.integration,
+        )
+        self.assertFalse(res_reg["ok"])
+        self.assertEqual(res_reg["status"], "blocked_register_stage")
+
+        # 2. If an OTRS ticket already exists when trying to resend, reconcile instead of duplicating
+        rec_exists = ClaroPBrokerRecord.objects.create(
+            rec_id="829002",
+            recovery_number="829002",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00902",
+            operator_designation="BL300000829002",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.NEEDS_INTERVENTION,
+            failed_stage=ClaroPBrokerRecord.FailedStage.OTRS,
+            email_operation_key="PBK-829002-INITIAL01",
+            email_sent_at=timezone.now() - timedelta(minutes=40),
+        )
+        portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "829002",
+            "designacao_operadora": "BL300000829002",
+            "chamado_operadora": None,
+        }])
+        otrs_existing = FakeOTRSClient([{
+            "ticket_id": 99002,
+            "ticket_number": "2026122336099002",
+            "title": "[CORREIOS (ECT)] - SOLICITAÇÃO DE TRATATIVA - REC: 829002 - BL: BL300000829002",
+            "queue_name": "NOC - ATACADO",
+            "state_name": "open",
+            "create_time": timezone.now() - timedelta(minutes=5),
+            "article_body": "REC: 829002 BL: BL300000829002",
+        }])
+        res_recon = resend_solicitation_email(
+            rec_exists,
+            actor=self.admin,
+            justification="Ticket não apareceu no timeout anterior",
+            integration=self.integration,
+            portal_client=portal,
+            otrs_client=otrs_existing,
+        )
+        self.assertFalse(res_recon["ok"])
+        self.assertEqual(res_recon["status"], "already_exists_otrs")
+        rec_exists.refresh_from_db()
+        self.assertEqual(rec_exists.otrs_ticket_number, "2026122336099002")
+        self.assertEqual(rec_exists.state, ClaroPBrokerState.AWAITING_CLARO_REGISTRATION)
+
+    def test_resend_succeeds_with_unique_operation_key_and_preserves_history(self):
+        from .services.email_service import resend_solicitation_email
+
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="829003",
+            recovery_number="829003",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00903",
+            operator_designation="BL300000829003",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.NEEDS_INTERVENTION,
+            failed_stage=ClaroPBrokerRecord.FailedStage.OTRS,
+            email_operation_key="PBK-829003-FIRSTKEY",
+            email_sent_at=timezone.now() - timedelta(minutes=45),
+        )
+        portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "829003",
+            "designacao_operadora": "BL300000829003",
+            "chamado_operadora": None,
+        }])
+        empty_otrs = FakeOTRSClient([])
+        res = resend_solicitation_email(
+            rec,
+            actor=self.admin,
+            justification="Confirmado que o e-mail inicial não chegou ao OTRS",
+            integration=self.integration,
+            portal_client=portal,
+            otrs_client=empty_otrs,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "simulated")
+        new_op_id = res["dispatch"].operation_id
+        self.assertNotEqual(new_op_id, "PBK-829003-FIRSTKEY")
+        self.assertTrue(new_op_id.startswith("PBK-829003-R"))
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_OTRS_TICKET)
+        self.assertEqual(rec.email_operation_key, new_op_id)
+        self.assertTrue(rec.events.filter(action="EMAIL_RESENT").exists())
+        self.assertTrue(
+            rec.email_dispatches.filter(operation_id=new_op_id).exists()
+        )
+
+    def test_non_standard_designation_blocked_automatically_but_allows_exceptional_manual_override(self):
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="829004",
+            recovery_number="829004",
+            client_raw="BCO BRASIL",
+            claro_designation="SPO/IP/00904",
+            operator_designation="ARIONF1073",
+            project_code=ClaroPBrokerProject.BB,
+            canonical_project="Banco do Brasil",
+            state=ClaroPBrokerState.BLOCKED_DESIGNATION,
+        )
+        # Regular automatic or manual dispatch MUST block ARIONF1073
+        res_regular = dispatch_solicitation_email(rec, actor=self.admin, integration=self.integration)
+        self.assertFalse(res_regular["ok"])
+        self.assertEqual(res_regular["status"], "blocked_ineligible_designation")
+
+        # Exceptional manual override requires justification >= 5 chars and authenticated actor
+        res_no_just = dispatch_solicitation_email(
+            rec,
+            actor=self.admin,
+            integration=self.integration,
+            exceptional_designation_override=True,
+            justification="ok",
+        )
+        self.assertFalse(res_no_just["ok"])
+        self.assertEqual(res_no_just["status"], "blocked_ineligible_designation")
+
+        # Valid exceptional manual override with justification succeeds and audits
+        portal = SimulatedClaroPortalClient(fixtures=[{
+            "num_recup": "829004",
+            "designacao_operadora": "ARIONF1073",
+            "chamado_operadora": None,
+        }])
+        res_ok = dispatch_solicitation_email(
+            rec,
+            actor=self.admin,
+            integration=self.integration,
+            portal_client=portal,
+            otrs_client=FakeOTRSClient([]),
+            exceptional_designation_override=True,
+            justification="Autorizado pelo supervisor NOC para tratativa excepcional do circuito ARIONF1073",
+        )
+        self.assertTrue(res_ok["ok"])
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, ClaroPBrokerState.AWAITING_OTRS_TICKET)
+        last_ev = rec.events.order_by("-id").first()
+        self.assertIsNotNone(last_ev)
+        self.assertTrue(last_ev.metadata.get("exceptional_designation_override"))
+
+    def test_granular_rbac_permissions_enforced_on_backend_endpoints(self):
+        rec = ClaroPBrokerRecord.objects.create(
+            rec_id="829005",
+            recovery_number="829005",
+            client_raw="ECT",
+            claro_designation="SAI/IP/00905",
+            operator_designation="BL300000829005",
+            project_code=ClaroPBrokerProject.CORREIOS,
+            canonical_project="Correios",
+            state=ClaroPBrokerState.AWAITING_CONFIRMATION,
+        )
+        # Viewer can see panel and detail, but cannot assign, collect, send, resend, link, register, reprocess or discard
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get(reverse("claro_pbroker:index")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("claro_pbroker:detail", args=[rec.rec_id])).status_code, 200)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:assign-owner", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(
+            self.client.post(reverse("configuracoes:integracoes:claro-pbroker-enqueue"), {"job_type": "collect"}).status_code,
+            403,
+        )
+        self.assertEqual(self.client.post(reverse("claro_pbroker:approve-send", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:resend-email", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:check-otrs", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:set-ticket", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:approve-register", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:reprocess", args=[rec.rec_id])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("claro_pbroker:discard", args=[rec.rec_id])).status_code, 403)
+
+        # Operator with send_pbroker_email still CANNOT resend (requires resend_pbroker_email)
+        self.client.force_login(self.operator)
+        self.assertEqual(
+            self.client.post(
+                reverse("claro_pbroker:resend-email", args=[rec.rec_id]),
+                {"confirm_resend": "on", "justification": "Tentativa sem permissão específica"},
+            ).status_code,
+            403,
+        )
+
+        # Viewer without manage_pbroker_config cannot open config screen
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get(reverse("configuracoes:integracoes:claro-pbroker")).status_code, 403)
+
+

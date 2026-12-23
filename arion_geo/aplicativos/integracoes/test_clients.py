@@ -6,8 +6,9 @@ from unittest.mock import Mock, patch
 from django.test import override_settings
 
 from aplicativos.integracoes.clients.cmdb import CMDBClient
-from aplicativos.integracoes.clients.factory import configured_otrs_client, normalize_otrs_config
+from aplicativos.integracoes.clients.factory import configured_otrs_client, normalize_serviceup_config
 from aplicativos.integracoes.clients.otrs import OTRSReadOnlyClient
+from aplicativos.integracoes.clients.serviceup import ServiceUpClient
 from aplicativos.integracoes.forms import CMDBConfigurationForm, OTRSConfigurationForm
 from aplicativos.integracoes.services.errors import (
     CMDBAuthenticationError,
@@ -328,28 +329,21 @@ class OTRSReadOnlyClientTests(TestCase):
 
     def test_legacy_null_and_missing_tls_options_normalize_safely(self):
         legacy_config = {
-            "host": "200.174.198.133",
-            "port": 3306,
-            "database": "",
-            "timeout": 10,
-            "use_tls": None,
-            "ssl_ca": None,
-            "ssl_verify": None,
+            "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+            "timeout": None,
+            "verify_tls": None,
+            "batch_size": None,
         }
-        normalized = normalize_otrs_config(legacy_config)
-        self.assertIsNone(normalized["use_tls"])
-        self.assertEqual(normalized["ssl_ca"], "")
-        self.assertIs(normalized["ssl_verify"], True)
-        self.assertIs(normalized["allow_insecure_remote"], False)
+        normalized = normalize_serviceup_config(legacy_config)
+        self.assertEqual(normalized["timeout"], 20)
+        self.assertIs(normalized["verify_tls"], True)
+        self.assertEqual(normalized["batch_size"], 50)
+        self.assertEqual(normalized["otrs_batch_size"], 50)
+        self.assertEqual(normalized["otrs_history_batch_size"], 30)
 
-        missing_config = normalize_otrs_config({"host": "200.174.198.133"})
-        self.assertIsNone(missing_config["use_tls"])
-        self.assertEqual(missing_config["ssl_ca"], "")
-        self.assertIs(missing_config["ssl_verify"], True)
-        self.assertIs(missing_config["allow_insecure_remote"], False)
-
-        explicit_true = normalize_otrs_config({"host": "200.174.198.133", "ssl_verify": True})
-        self.assertIs(explicit_true["ssl_verify"], True)
+        missing_config = normalize_serviceup_config({"base_url": "https://suporte.example/Webservice/"})
+        self.assertEqual(missing_config["base_url"], "https://suporte.example/Webservice")
+        self.assertIs(missing_config["verify_tls"], True)
 
         client_from_nulls = OTRSReadOnlyClient(
             host="200.174.198.133",
@@ -449,31 +443,31 @@ class OTRSReadOnlyClientTests(TestCase):
                 self.assertIsNone(loopback_client._build_ssl_context())
 
         form_invalid = OTRSConfigurationForm(data={
-            "host": "200.174.198.133", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "private", "timeout": 10, "use_tls": False,
+            "base_url": "http://suporte.example/Webservice",
+            "username": "reader", "password": "private", "timeout": 20, "verify_tls": True, "batch_size": 50,
         })
         self.assertFalse(form_invalid.is_valid())
-        self.assertIn("use_tls", form_invalid.errors)
+        self.assertIn("base_url", form_invalid.errors)
 
-        form_loopback = OTRSConfigurationForm(data={
-            "host": "127.0.0.1", "port": 3306, "database": "otrs",
-            "username": "reader", "password": "private", "timeout": 10, "use_tls": False,
+        form_valid = OTRSConfigurationForm(data={
+            "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+            "username": "reader", "password": "private", "timeout": 20, "verify_tls": True, "batch_size": 50,
         })
-        self.assertTrue(form_loopback.is_valid())
+        self.assertTrue(form_valid.is_valid())
 
-    def test_shared_factory_honors_the_exact_legacy_host_opt_in(self):
+    def test_shared_factory_builds_unified_serviceup_client(self):
         integration = SimpleNamespace(
             config={
-                "host": "legacy.example.invalid", "port": 3306, "database": "otrs",
-                "use_tls": False, "allow_insecure_remote": True,
+                "base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice",
+                "timeout": 20, "verify_tls": True, "batch_size": 50,
             },
             username="reader", secret_ciphertext="test-only-ciphertext",
         )
-        with override_settings(OTRS_LEGACY_NO_TLS_HOST="legacy.example.invalid"), \
-             patch("aplicativos.integracoes.clients.factory.get_secret_protector") as protector:
+        with patch("aplicativos.integracoes.clients.factory.get_secret_protector") as protector:
             protector.return_value.unprotect.return_value = "test-only-password"
             client = configured_otrs_client(integration)
-            self.assertIsNone(client._build_ssl_context())
+            self.assertIsInstance(client, ServiceUpClient)
+            self.assertTrue(client.verify_tls)
 
         from aplicativos.integracoes.views import _otrs_client as view_client_factory
         from aplicativos.integracoes.management.commands.sincronizar_otrs import _otrs_client as sync_client_factory

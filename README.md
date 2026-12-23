@@ -8,7 +8,7 @@ O **ARION OPS** centraliza a exploração operacional diária dos circuitos sinc
 
 O sistema opera sobre espelhos locais sincronizados em modo somente leitura a partir das fontes oficiais, mantendo a navegação rápida e desacoplada da latência dos sistemas externos.
 
-A versão registrada no catálogo central é **1.4.2**. Consulte a [nota técnica da 1.4.2](docs/08-releases/v1.4.2.md), a [documentação do Claro PBroker](docs/06-integracoes-e-dados/claro-pbroker.md) e o [guia de implantação e produção](docs/02-arquitetura/implantacao-e-producao.md). A publicação do código no GitHub não executa deploy nem transporta dados históricos.
+A versão registrada no catálogo central é **1.4.3**. Consulte a [nota técnica da 1.4.3](docs/08-releases/v1.4.3.md), a [documentação do Claro PBroker](docs/06-integracoes-e-dados/claro-pbroker.md) e o [roteiro de atualização Windows 1.4.3](docs/08-releases/v1.4.3-implantacao-windows.md). A publicação do código no GitHub não executa deploy nem transporta dados históricos.
 
 ## Objetivo
 
@@ -20,7 +20,7 @@ Reduzir a fragmentação entre consultas operacionais e oferecer visão consolid
 - **Dashboard (`/dashboard/`):** visão executiva de links, chamados e séries temporais.
 - **Chamados (`/chamados/`):** fila operacional do NOC com acompanhamento interno (`TicketTracking`), notas, prioridade local e histórico.
 - **Cockpit (`/cockpit/`):** Cockpit 2.0 com navegação histórica ilimitada, busca inteligente estilo Mapa GEO, ledger exato de backlog (`Backlog final = Backlog inicial + Entradas − Saídas`), calendário mensal com detalhamento diário, análise **Planta CMDB × Chamados**, views salvas e exportações CSV/PDF/XLSX.
-- **Claro PBroker (`/claro-pbroker/`):** integração nativa de automação de RECs da Claro (substituição controlada do ARION Broker legado), com modelo HTML oficial de abertura de chamados, localização direta no OTRS somente leitura, aprovação manual e monitoramento na Central de Integrações (desabilitada para operações externas reais por padrão).
+- **Claro PBroker (`/claro-pbroker/`):** integração nativa e homologada de automação de RECs da Claro (substituição definitiva do ARION Broker legado), com coleta automática, validação CMDB, envio via Brevo SMTP com modelo HTML oficial, correlação inequívoca de tickets OTRS via ServiceUp API, registro automático confirmado por releitura na Claro, reenvio manual auditado e permissões granulares.
 - **Mapa (`/mapa/`):** distribuição geográfica por UF, modos operacionais e detalhamento estadual com Mapbox GL JS.
 - **Rankings (`/rankings/`):** análise comparativa de provedores/ISP, exposição por links ativos, incidência proporcional e Índice ARION.
 - **Qualidade (`/qualidade/`):** gestão de reincidências (episódios de 30 dias), carteira de Links Prioritários, Ordens de Qualidade (OQs), ciclos RREIP, contatos e histórico.
@@ -43,8 +43,8 @@ Django (arion_geo)
 MySQL local
    ↓
 Espelhos locais
-├── CMDB (ServiceUp Search/Get — somente leitura)
-└── OTRS (MySQL remoto — somente leitura)
+├── ServiceUp Unificado — CMDB e OTRS (API REST / GenericInterface HTTPS — somente leitura)
+└── Claro PBroker (coleta, Brevo SMTP, correlação OTRS e registro confirmado na Claro)
 ```
 
 O diretório raiz do repositório é `ARION-OPS/`, enquanto o package técnico Django permanece em `arion_geo/` por estabilidade de imports, migrations e scripts operacionais.
@@ -169,7 +169,7 @@ Toda a documentação oficial está em Português do Brasil no diretório `docs/
 
 ## Estado atual
 
-Versão ativa no catálogo (`docs/08-releases/releases.json`): **1.4.2**. Consulte a matriz completa do que está **IMPLEMENTADO** e do que permanece **PLANEJADO** em:
+Versão ativa no catálogo (`docs/08-releases/releases.json`): **1.4.3**. Consulte a matriz completa do que está **IMPLEMENTADO** e do que permanece **PLANEJADO** em:
 
 - [Estado atual](docs/01-projeto/estado-atual.md)
 - [Roadmap](docs/01-projeto/roadmap.md)

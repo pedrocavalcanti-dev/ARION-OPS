@@ -6,11 +6,11 @@
 
 No supervisor Windows, `deploy/windows/run_process.py` carrega `.env` a partir da raiz fixa do projeto; variáveis herdadas do processo Windows têm precedência (`override=False`). Web e Worker são iniciados com o mesmo ambiente e diretório do projeto. Os scripts de start/status confirmam o processo filho do serviço correspondente; o status distingue supervisor ativo com filho indisponível/em reinício de serviço parado. As operações são limitadas aos supervisores ARION registrados.
 
-### Compatibilidade com OTRS MySQL legado
+### Integração unificada ServiceUp / OTRS API (HTTPS)
 
-TLS permanece obrigatório para qualquer host remoto por padrão. Um MySQL legado sem suporte a TLS só pode usar o opt-in existente `use_tls=False` + `allow_insecure_remote=True` quando o host também corresponder exatamente a `ARION_OTRS_LEGACY_NO_TLS_HOST`, configurado no ambiente do servidor. Essa exceção temporária não se aplica a CMDB, Brevo, Mapbox ou ao banco principal. O tráfego OTRS nesse modo não é criptografado; prefira restaurar TLS no MySQL ou usar túnel privado e remova a variável e o opt-in após a migração.
+A leitura direta do banco MySQL remoto do OTRS e a exceção de transporte sem TLS (`ARION_OTRS_LEGACY_NO_TLS_HOST`) foram desativadas. Tanto o CMDB quanto o OTRS operam exclusivamente via **OTRS GenericInterface sobre HTTPS** com TLS validado, autenticação centralizada por sessão (`GenericTicketConnectorREST/Session`), controle compartilhado de concorrência e backoff para erros transitórios/HTTP 429, reutilizando a mesma configuração de URL e credencial protegida (`ServiceUp — CMDB e OTRS`).
 
-Antes de iniciar o worker em produção, configure a integração OTRS com host autorizado, schema, usuário somente leitura e credencial protegida; habilite-a somente após teste operacional autorizado. O worker suspende FULL/correlação quando desabilitada ou sem schema/credenciais; não altera a configuração automaticamente. `deploy/windows/production_check.py` é **código versionado de checagem**, não arquivo de credenciais. Divergências locais devem ser revisadas no Git; a configuração privada está em ambiente/arquivo de banco/integrações. Não sobrescrever ajuste local sem reconciliá-lo.
+Antes de iniciar o worker em produção, configure a integração unificada ServiceUp com URL HTTPS, usuário e credencial protegida; habilite-a somente após validar os testes individuais de CMDB e OTRS. O worker mantém `IntegrationSyncState` e `IntegrationLease` separados para CMDB e OTRS, de modo que uma falha na coleta de tickets não corrompe o CMDB nem bloqueia outros jobs. `deploy/windows/production_check.py` valida a ausência de `ARION_OTRS_LEGACY_NO_TLS_HOST` e `ARION_OTRS_LEGACY_SQL_ROLLBACK`.
 
 ```powershell
 .venv\Scripts\python.exe arion_geo\gerenciar.py integration_worker
@@ -49,14 +49,14 @@ FULL OTRS substitui/coordena o delta devido à precedência; os horários não d
 
 ```mermaid
 flowchart TD
-O[OTRS MySQL read-only] --> W[Worker FAST/FULL]
-C[CMDB ServiceUp Search/Get] --> W
+O[ServiceUp OTRS GenericInterface HTTPS] --> W[Worker FAST/FULL]
+C[ServiceUp CMDB GenericInterface HTTPS] --> W
 W --> V[Validar snapshot]
 V --> A[Aplicar transação local]
 A --> S[IntegrationSyncState]
 ```
 
-OTRS usa MySQL read-only com SQL restrito. CMDB usa `ConfigItemSearch` e `ConfigItemGet`. Apenas o banco ARION recebe writes. Requests de tela não abrem conexão remota.
+CMDB e OTRS compartilham o cliente HTTPS `ServiceUpClient` somente leitura (`CMDB/ConfigItemSearch`, `CMDB/ConfigItemGet`, `GenericTicketConnectorREST/Session`, `TicketSearch`, `Ticket/:TicketID`, `TicketHistory/:TicketID`). Apenas o banco ARION recebe writes. Requests de tela não abrem conexão remota.
 
 ### OTRS FAST
 

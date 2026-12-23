@@ -8,10 +8,11 @@ backoff, 18-field payload preservation, and simulation support.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone as dt_timezone
 import json
 import logging
 import os
+import re
 import socket
 import time
 from typing import Any, Callable
@@ -76,6 +77,14 @@ PAYLOAD_ALL_18_FIELDS = (
     "cf_tm",
 )
 
+PAYLOAD_ALL_FIELDS = (*PAYLOAD_ALL_18_FIELDS, "item_rec")
+
+OBSERVACAO_FORBIDDEN_RE = re.compile(r"[@#$%&*<>^}~]")
+_SENSITIVE_DIAG_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._-]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:password|senha|token|secret|authorization|cookie)\s*[:=]\s*[^\s,;\"']+)",
+    re.IGNORECASE,
+)
+
 
 def build_chromium_launch_args() -> list[str]:
     """Return Chromium flags preserving Linux sandbox by default for non-root containers."""
@@ -92,6 +101,10 @@ def build_chromium_launch_args() -> list[str]:
     return args
 class ClaroPBrokerError(IntegrationError):
     safe_message = "Não foi possível concluir a operação no Portal Claro PBroker."
+
+    def __init__(self, *args, diagnostic_meta: dict[str, Any] | None = None, **kwargs):
+        self.diagnostic_meta = dict(diagnostic_meta) if isinstance(diagnostic_meta, dict) else {}
+        super().__init__(*args, **kwargs)
 
 
 class ClaroPBrokerDisabledError(ClaroPBrokerError):
@@ -123,16 +136,25 @@ class ClaroPBrokerSecurityChallengeError(ClaroPBrokerError):
 
 
 def parse_portal_datetime(value: Any) -> datetime | None:
+    """Parse Portal Claro timestamps (America/Sao_Paulo when naive) and normalize to UTC."""
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if timezone.is_aware(value) else value.replace(tzinfo=TZ_BRASIL)
+        aware = value if timezone.is_aware(value) else value.replace(tzinfo=TZ_BRASIL)
+        return aware.astimezone(dt_timezone.utc)
     cleaned = str(value).strip()
     if not cleaned:
         return None
+    try:
+        iso_candidate = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+        parsed_iso = datetime.fromisoformat(iso_candidate)
+        aware = parsed_iso if timezone.is_aware(parsed_iso) else parsed_iso.replace(tzinfo=TZ_BRASIL)
+        return aware.astimezone(dt_timezone.utc)
+    except ValueError:
+        pass
     for fmt in PORTAL_DATETIME_FORMATS:
         try:
-            return datetime.strptime(cleaned, fmt).replace(tzinfo=TZ_BRASIL)
+            return datetime.strptime(cleaned, fmt).replace(tzinfo=TZ_BRASIL).astimezone(dt_timezone.utc)
         except ValueError:
             continue
     return None
@@ -153,6 +175,132 @@ def extract_token_from_payload(payload: Any) -> str | None:
     return None
 
 
+def extract_login_user_meta(payload: Any) -> dict[str, str]:
+    """Extract non-sensitive user display metadata (name/company) from Claro login JSON."""
+    if not isinstance(payload, dict):
+        return {"operator_name": "", "company": ""}
+    user_obj = payload.get("user")
+    if not isinstance(user_obj, dict) and isinstance(payload.get("data"), dict):
+        nested_user = payload["data"].get("user")
+        if isinstance(nested_user, dict):
+            user_obj = nested_user
+    if not isinstance(user_obj, dict):
+        return {"operator_name": "", "company": ""}
+    operator_name = str(user_obj.get("name_user") or user_obj.get("name") or "").strip()[:100]
+    company = str(user_obj.get("company") or user_obj.get("empresa") or "").strip()[:60]
+    return {"operator_name": operator_name, "company": company}
+
+
+def unwrap_rec_detail(data: Any) -> dict[str, Any] | None:
+    """Unwrap Claro GET /api/tickets/{num_recup} envelope ({'ticket': {...}} or {'data': {...}})."""
+    if not isinstance(data, dict):
+        return None
+    current = data
+    for _ in range(2):
+        if isinstance(current.get("ticket"), dict):
+            current = current["ticket"]
+        elif isinstance(current.get("data"), dict):
+            current = current["data"]
+        else:
+            break
+    return current
+
+
+def sanitize_observacao(value: Any) -> str:
+    """Strip characters disallowed by Claro PBroker SPA validation (@ # $ % & * < > ^ } ~)."""
+    return OBSERVACAO_FORBIDDEN_RE.sub("", str(value or "")).strip()
+
+
+def _coerce_positive_int(value: Any, default: int = 1) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        parsed = int(value)
+        return parsed if parsed >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def format_claro_datetime_hm(value: Any) -> str:
+    """Format a Portal Claro datetime or aware datetime as YYYY-MM-DD HH:MM (America/Sao_Paulo)."""
+    if value in (None, ""):
+        return ""
+    if isinstance(value, datetime):
+        return timezone.localtime(value, TZ_BRASIL).strftime("%Y-%m-%d %H:%M")
+    cleaned = str(value).strip()
+    if not cleaned:
+        return ""
+    parsed = parse_portal_datetime(cleaned)
+    if parsed is not None:
+        return timezone.localtime(parsed, TZ_BRASIL).strftime("%Y-%m-%d %H:%M")
+    return cleaned[:16].replace("T", " ")
+
+
+def _redact_diagnostic_text(text: Any, *, max_len: int = 240) -> str:
+    cleaned = _SENSITIVE_DIAG_RE.sub("[REDACTED]", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len]
+
+
+def sanitize_claro_http_diagnostic(
+    status_code: int,
+    body_text: str,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a secret-safe diagnostic snapshot for Claro API non-200 or failed responses."""
+    diag: dict[str, Any] = {
+        "http_status": int(status_code),
+        "body_kind": "empty",
+    }
+    raw = str(body_text or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            diag["body_kind"] = "json"
+            diag["response_keys"] = sorted(str(k) for k in parsed.keys())[:20]
+            for key in ("success", "message", "error", "exception", "code"):
+                if key in parsed and parsed[key] not in (None, ""):
+                    diag[f"api_{key}"] = (
+                        bool(parsed[key])
+                        if key == "success"
+                        else _redact_diagnostic_text(parsed[key], max_len=240)
+                    )
+            if isinstance(parsed.get("errors"), dict):
+                safe_errors: dict[str, str] = {}
+                for ek, ev in list(parsed["errors"].items())[:10]:
+                    if isinstance(ev, list):
+                        safe_errors[str(ek)[:60]] = _redact_diagnostic_text("; ".join(str(x) for x in ev[:3]), max_len=160)
+                    else:
+                        safe_errors[str(ek)[:60]] = _redact_diagnostic_text(ev, max_len=160)
+                diag["api_errors"] = safe_errors
+        else:
+            diag["body_kind"] = "html" if raw.lstrip().startswith("<") else "text"
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
+            snippet = title_match.group(1) if title_match else raw
+            diag["body_excerpt"] = _redact_diagnostic_text(snippet, max_len=200)
+
+    if isinstance(payload, dict):
+        diag["payload_summary"] = {
+            "num_recup": str(payload.get("num_recup") or "")[:40],
+            "item_rec": payload.get("item_rec"),
+            "iten_rec": payload.get("iten_rec"),
+            "empresa": str(payload.get("empresa") or "")[:40],
+            "empresa_nome": str(payload.get("empresa_nome") or "")[:60],
+            "has_data_abertura": bool(str(payload.get("data_abertura") or "").strip()),
+            "has_dh_registro_operadora": bool(str(payload.get("dh_registro_operadora") or "").strip()),
+            "has_data_retroativa": bool(str(payload.get("data_retroativa") or "").strip()),
+            "has_cf_tm": bool(str(payload.get("cf_tm") or "").strip()),
+            "field_types": {
+                str(k): ("empty" if v in (None, "") else type(v).__name__)
+                for k, v in payload.items()
+            },
+        }
+    return diag
+
+
 def normalize_rec_item(item: dict[str, Any], *, full_symptom: str = "") -> dict[str, Any] | None:
     """Normalize one raw item from GET /api/dashboard/total-recs."""
     if not isinstance(item, dict):
@@ -162,33 +310,66 @@ def normalize_rec_item(item: dict[str, Any], *, full_symptom: str = "") -> dict[
         return None
     symptom_api = str(item.get("sintoma", "") or "").strip()
     symptom_final = str(full_symptom or "").strip() or symptom_api
+    item_rec_val = _coerce_positive_int(item.get("item_rec"), default=1)
+    num_bilhete_raw = item.get("num_bilhete_item_ot")
+    iten_rec_val = _coerce_positive_int(
+        num_bilhete_raw if num_bilhete_raw not in (None, "") else item.get("iten_rec"),
+        default=1,
+    )
+    operator_desig = str(
+        item.get("designacao_operadora")
+        or item.get("acesso_lp_claro")
+        or ""
+    ).strip()
     meta = {
         "cf_tm": str(item.get("cf_tm", "") or "").strip(),
-        "iten_rec": item.get("iten_rec", 1) if item.get("iten_rec") not in (None, "") else 1,
+        "item_rec": item_rec_val,
+        "iten_rec": iten_rec_val,
         "operador": str(item.get("operador", "") or "").strip() or DEFAULT_OPERADOR,
+        "designacao_acesso": str(item.get("designacao_acesso", "") or "").strip(),
+        "acesso_lp_claro": str(item.get("acesso_lp_claro", "") or "").strip(),
     }
+    operadora_raw = str(item.get("operadora", "") or "").strip()
+    if operadora_raw:
+        meta["operadora"] = operadora_raw
+    if num_bilhete_raw not in (None, ""):
+        meta["num_bilhete_item_ot"] = _coerce_positive_int(num_bilhete_raw, default=iten_rec_val)
     return {
         "rec_id": rec_id,
         "recovery_number": rec_id,
         "claro_designation": str(item.get("designacao", "") or "").strip(),
-        "operator_designation": str(item.get("designacao_operadora", "") or "").strip(),
-        "client_raw": str(item.get("cliente", "") or "").strip(),
+        "operator_designation": operator_desig,
+        "client_raw": str(item.get("cliente") or item.get("nome_cliente") or "").strip(),
         "interface_status": str(item.get("host_interface_status", "") or "").strip(),
         "equipment_status": str(item.get("status", "") or "").strip(),
         "symptom": symptom_final,
         "operator_ticket_external": str(item.get("chamado_operadora", "") or "").strip(),
         "portal_opened_at": parse_portal_datetime(item.get("data_abertura")),
         "operator_registered_at": parse_portal_datetime(item.get("dh_registro_operadora")),
-        "portal_updated_at": parse_portal_datetime(item.get("atualizacao")),
+        "portal_updated_at": parse_portal_datetime(
+            item.get("atualizacao") or item.get("dh_atualizacao_registro")
+        ),
         "claro_payload_meta": meta,
     }
 
 
-def build_registration_payload(record, ticket_otrs: str, api_data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Build the 18-field Claro registration payload with anti-422 fallbacks."""
+def build_registration_payload(
+    record,
+    ticket_otrs: str,
+    api_data: dict[str, Any] | None = None,
+    *,
+    operator_name: str = "",
+    company: str = "",
+) -> dict[str, Any]:
+    """Build the full Claro POST /api/tickets/edit/ payload matching the Portal SPA contract.
+
+    Preserves origin ticket metadata (item_rec, num_bilhete_item_ot/iten_rec,
+    data_abertura, dh_registro_operadora, data_retroativa, cf_tm, operadora,
+    designacao, acesso_lp_claro, nome_cliente) with safe anti-422/anti-500 fallbacks.
+    """
     ticket_clean = str(ticket_otrs or "").strip()
     meta = record.claro_payload_meta if isinstance(getattr(record, "claro_payload_meta", None), dict) else {}
-    api_info = api_data if isinstance(api_data, dict) else {}
+    api_info = unwrap_rec_detail(api_data) or {}
 
     data_abertura_str = ""
     if api_info.get("data_abertura"):
@@ -198,37 +379,86 @@ def build_registration_payload(record, ticket_otrs: str, api_data: dict[str, Any
     elif record.collected_at:
         data_abertura_str = timezone.localtime(record.collected_at, TZ_BRASIL).strftime("%Y-%m-%d %H:%M:%S")
 
-    data_registro_str = ""
-    if api_info.get("dh_registro_operadora"):
-        data_registro_str = str(api_info["dh_registro_operadora"]).strip()
+    raw_dh_registro = str(api_info.get("dh_registro_operadora") or "").strip()
+    if raw_dh_registro:
+        data_registro_str = format_claro_datetime_hm(raw_dh_registro)
+        data_retroativa_str = raw_dh_registro
     elif record.operator_registered_at:
-        data_registro_str = timezone.localtime(record.operator_registered_at, TZ_BRASIL).strftime("%Y-%m-%d %H:%M")
+        local_reg = timezone.localtime(record.operator_registered_at, TZ_BRASIL)
+        data_registro_str = local_reg.strftime("%Y-%m-%d %H:%M")
+        data_retroativa_str = local_reg.strftime("%Y-%m-%d %H:%M:%S")
     else:
-        data_registro_str = timezone.localtime(timezone.now(), TZ_BRASIL).strftime("%Y-%m-%d %H:%M")
+        local_now = timezone.localtime(timezone.now(), TZ_BRASIL)
+        data_registro_str = local_now.strftime("%Y-%m-%d %H:%M")
+        data_retroativa_str = local_now.strftime("%Y-%m-%d %H:%M:%S")
 
-    iten_rec = api_info.get("iten_rec", meta.get("iten_rec", 1))
-    if iten_rec in (None, ""):
-        iten_rec = 1
-    operador = str(api_info.get("operador") or meta.get("operador") or DEFAULT_OPERADOR).strip()
-    cf_tm = str(api_info.get("cf_tm") if "cf_tm" in api_info else meta.get("cf_tm", "") or "").strip()
+    dh_previsao_str = format_claro_datetime_hm(api_info.get("dh_previsao"))
+
+    item_rec = _coerce_positive_int(
+        api_info.get("item_rec") if api_info.get("item_rec") not in (None, "") else meta.get("item_rec"),
+        default=1,
+    )
+    raw_iten = (
+        api_info.get("num_bilhete_item_ot")
+        if api_info.get("num_bilhete_item_ot") not in (None, "")
+        else api_info.get("iten_rec")
+        if api_info.get("iten_rec") not in (None, "")
+        else meta.get("num_bilhete_item_ot")
+        if meta.get("num_bilhete_item_ot") not in (None, "")
+        else meta.get("iten_rec")
+    )
+    iten_rec = _coerce_positive_int(raw_iten, default=1)
+
+    operador = str(
+        operator_name
+        or api_info.get("operador")
+        or meta.get("operador")
+        or DEFAULT_OPERADOR
+    ).strip()
+    empresa = str(company or DEFAULT_EMPRESA).strip()
+    empresa_nome = str(
+        api_info.get("operadora")
+        or meta.get("operadora")
+        or DEFAULT_EMPRESA_NOME
+    ).strip()
+    cf_tm = str(
+        api_info.get("cf_tm")
+        if api_info.get("cf_tm") is not None
+        else meta.get("cf_tm", "") or ""
+    ).strip()
+    lp_value = str(
+        api_info.get("acesso_lp_claro")
+        or api_info.get("designacao_operadora")
+        or api_info.get("lp_acesso")
+        or record.operator_designation
+        or ""
+    ).strip()
+    desig_value = str(api_info.get("designacao") or record.claro_designation or "").strip()
+    razao_social = str(
+        api_info.get("nome_cliente")
+        or api_info.get("cliente")
+        or record.client_raw
+        or ""
+    ).strip()
 
     payload = {
-        "num_recup": str(record.recovery_number or record.rec_id).strip(),
+        "num_recup": str(api_info.get("num_recup") or record.recovery_number or record.rec_id).strip(),
         "chamado_operadora": ticket_clean,
         "pu": ticket_clean,
-        "observacoes": f"Em atendimento | Ticket: {ticket_clean}",
-        "empresa": DEFAULT_EMPRESA,
-        "empresa_nome": DEFAULT_EMPRESA_NOME,
+        "observacoes": sanitize_observacao(f"Em atendimento | Ticket: {ticket_clean}"),
+        "empresa": empresa,
+        "empresa_nome": empresa_nome,
         "id_broker": "",
         "operadora_broker_nome": "",
-        "dh_previsao": "",
+        "dh_previsao": dh_previsao_str,
+        "item_rec": item_rec,
         "iten_rec": iten_rec,
-        "lp": str(record.operator_designation or "").strip(),
-        "desig": str(record.claro_designation or "").strip(),
-        "razao_social": str(record.client_raw or "").strip(),
+        "lp": lp_value,
+        "desig": desig_value,
+        "razao_social": razao_social,
         "operador": operador,
         "data_abertura": data_abertura_str,
-        "data_retroativa": "",
+        "data_retroativa": data_retroativa_str,
         "dh_registro_operadora": data_registro_str,
         "cf_tm": cf_tm,
     }
@@ -286,6 +516,7 @@ class ClaroPortalClient:
         max_retries: int = 2,
         backoff_base_seconds: float = 1.0,
         allow_real_external: bool = False,
+        allow_real_read: bool = False,
         http_requester: Callable[..., HTTPResponseData] | None = None,
         login_transport: Callable[[str, str, str, str, int], str] | None = None,
         symptom_fetcher: Callable[[str], str] | None = None,
@@ -300,11 +531,14 @@ class ClaroPortalClient:
         self.max_retries = max(0, min(int(max_retries if max_retries is not None else 2), 5))
         self.backoff_base_seconds = max(0.0, float(backoff_base_seconds if backoff_base_seconds is not None else 1.0))
         self.allow_real_external = bool(allow_real_external)
+        self.allow_real_read = bool(allow_real_read or allow_real_external)
         self._http_requester = http_requester
         self._login_transport = login_transport
         self._symptom_fetcher = symptom_fetcher
         self._sleep = sleep_fn
         self._token: str = ""
+        self._session_user_name: str = ""
+        self._session_company: str = ""
         self._closed = False
 
     def __enter__(self) -> "ClaroPortalClient":
@@ -313,9 +547,11 @@ class ClaroPortalClient:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
-    def _guard_external_access(self) -> None:
-        if self._http_requester is None and self._login_transport is None and not self.allow_real_external:
-            raise ClaroPBrokerDisabledError(error_code="real_external_disabled")
+    def _guard_external_access(self, *, write: bool = False) -> None:
+        if self._http_requester is None and self._login_transport is None:
+            allowed = self.allow_real_external if write else (self.allow_real_read or self.allow_real_external)
+            if not allowed:
+                raise ClaroPBrokerDisabledError(error_code="real_external_disabled")
 
     def _validate_https_url(self, url: str) -> str:
         parsed = urlsplit(url)
@@ -340,8 +576,8 @@ class ClaroPortalClient:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    def _do_http(self, method: str, url: str, *, payload: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: int | None = None) -> HTTPResponseData:
-        self._guard_external_access()
+    def _do_http(self, method: str, url: str, *, payload: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: int | None = None, write: bool = False) -> HTTPResponseData:
+        self._guard_external_access(write=write)
         validated_url = self._validate_https_url(url)
         req_timeout = int(timeout or self.timeout_seconds)
         if self._http_requester is not None:
@@ -440,6 +676,9 @@ class ClaroPortalClient:
                     token = extract_token_from_payload(payload)
                     if not token:
                         raise ClaroPBrokerAuthError(error_code="token_not_found")
+                    user_meta = extract_login_user_meta(payload)
+                    self._session_user_name = user_meta.get("operator_name") or ""
+                    self._session_company = user_meta.get("company") or ""
                     return token
                 finally:
                     browser.close()
@@ -595,10 +834,7 @@ class ClaroPortalClient:
             data = response.json()
         except (ValueError, TypeError):
             return None
-        if isinstance(data, dict):
-            nested = data.get("data")
-            return nested if isinstance(nested, dict) else data
-        return None
+        return unwrap_rec_detail(data)
 
     def extract_full_symptom(self, rec_id: str, *, fallback_symptom: str = "", detail_data: dict[str, Any] | None = None) -> str:
         """Prefer API detail symptom, then optional modal fetcher, then list fallback."""
@@ -622,11 +858,19 @@ class ClaroPortalClient:
         return str(fallback_symptom or "").strip()
 
     def register_ticket(self, record, ticket_otrs: str, *, api_data: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Submit POST /api/tickets/edit/ using the validated 18-field payload.
+        """Submit POST /api/tickets/edit/ using the validated Claro SPA/API payload.
 
-        Does NOT blindly retry after POST transmission to prevent duplicate/ambiguous writes.
+        Refreshes Bearer token once on HTTP 401 (rejected before write).
+        Does NOT blindly retry after POST transmission errors to prevent duplicate/ambiguous writes.
         """
-        payload = build_registration_payload(record, ticket_otrs, api_data=api_data)
+        self.authenticate(force_refresh=False)
+        payload = build_registration_payload(
+            record,
+            ticket_otrs,
+            api_data=api_data,
+            operator_name=self._session_user_name,
+            company=self._session_company,
+        )
         missing = validate_registration_payload(payload)
         if missing:
             raise ClaroPBrokerValidationError(
@@ -634,51 +878,87 @@ class ClaroPortalClient:
                 safe_message=f"Campos obrigatórios ausentes para registro na Claro: {', '.join(missing)}.",
             )
 
-        self.authenticate(force_refresh=False)
         url = f"{self.api_base_url}/tickets/edit/"
-        try:
-            response = self._do_http("POST", url, payload=payload, headers=self._headers(include_auth=True))
-        except (ClaroPBrokerTimeoutError, ClaroPBrokerUnavailableError) as exc:
-            # Timeout or dropped socket during POST may have committed remotely.
-            raise ClaroPBrokerUncertainSubmitError(
-                error_code=f"post_{exc.error_code or 'uncertain'}",
-                safe_message="Falha ou timeout após submissão à Claro; verificar origem antes de tentar novamente.",
-            ) from None
+        response = None
+        for auth_attempt in range(2):
+            try:
+                response = self._do_http("POST", url, payload=payload, headers=self._headers(include_auth=True), write=True)
+            except (ClaroPBrokerTimeoutError, ClaroPBrokerUnavailableError) as exc:
+                # Timeout or dropped socket during POST may have committed remotely.
+                raise ClaroPBrokerUncertainSubmitError(
+                    error_code=f"post_{exc.error_code or 'uncertain'}",
+                    safe_message="Falha ou timeout após submissão à Claro; verificar origem antes de tentar novamente.",
+                ) from None
+            if response.status_code == 401 and auth_attempt == 0:
+                self._token = ""
+                self.authenticate(force_refresh=True)
+                payload = build_registration_payload(
+                    record,
+                    ticket_otrs,
+                    api_data=api_data,
+                    operator_name=self._session_user_name,
+                    company=self._session_company,
+                )
+                continue
+            break
 
+        assert response is not None
         if response.status_code == 401:
-            raise ClaroPBrokerAuthError(error_code="http_401", http_status=401)
+            diag = sanitize_claro_http_diagnostic(401, response.body_text, payload)
+            logger.warning("Claro PBroker POST /tickets/edit/ HTTP 401 rec=%s diag=%s", payload["num_recup"], diag)
+            raise ClaroPBrokerAuthError(error_code="http_401", http_status=401, diagnostic_meta=diag)
         if response.status_code == 422:
+            diag = sanitize_claro_http_diagnostic(422, response.body_text, payload)
+            logger.warning("Claro PBroker POST /tickets/edit/ HTTP 422 rec=%s diag=%s", payload["num_recup"], diag)
+            api_msg = diag.get("api_message") or ""
+            suffix = f" ({api_msg})" if api_msg else ""
             raise ClaroPBrokerValidationError(
                 error_code="http_422",
                 http_status=422,
-                safe_message="Portal Claro retornou HTTP 422 (erro de validação de payload).",
+                safe_message=f"Portal Claro retornou HTTP 422 (erro de validação de payload){suffix}."[:240],
+                diagnostic_meta=diag,
             )
         if response.status_code in (502, 503, 504):
+            diag = sanitize_claro_http_diagnostic(response.status_code, response.body_text, payload)
+            logger.warning("Claro PBroker POST /tickets/edit/ HTTP %s rec=%s diag=%s", response.status_code, payload["num_recup"], diag)
             raise ClaroPBrokerUnavailableError(
                 error_code=f"http_{response.status_code}",
                 http_status=response.status_code,
                 safe_message=f"Portal Claro indisponível (HTTP {response.status_code}) ao registrar chamado.",
+                diagnostic_meta=diag,
             )
         if response.status_code != 200:
+            diag = sanitize_claro_http_diagnostic(response.status_code, response.body_text, payload)
+            logger.warning("Claro PBroker POST /tickets/edit/ HTTP %s rec=%s diag=%s", response.status_code, payload["num_recup"], diag)
+            api_detail = diag.get("api_message") or diag.get("api_error") or diag.get("body_excerpt") or ""
+            suffix = f" ({api_detail})" if api_detail else ""
             raise ClaroPBrokerError(
                 error_code=f"http_{response.status_code}",
                 http_status=response.status_code,
-                safe_message=f"Portal Claro retornou HTTP {response.status_code} ao registrar chamado.",
+                safe_message=f"Portal Claro retornou HTTP {response.status_code} ao registrar chamado{suffix}."[:240],
+                diagnostic_meta=diag,
             )
 
         try:
             data = response.json()
         except (ValueError, TypeError):
+            diag = sanitize_claro_http_diagnostic(response.status_code, response.body_text, payload)
             raise ClaroPBrokerUncertainSubmitError(
                 error_code="invalid_json_post_submit",
                 safe_message="Resposta não-JSON após submissão na Claro; reconciliação necessária.",
+                diagnostic_meta=diag,
             ) from None
 
         if not isinstance(data, dict) or not data.get("success"):
+            diag = sanitize_claro_http_diagnostic(response.status_code, response.body_text, payload)
+            logger.warning("Claro PBroker POST /tickets/edit/ success=false rec=%s diag=%s", payload["num_recup"], diag)
+            api_msg = diag.get("api_message") or ""
+            suffix = f" ({api_msg})" if api_msg else ""
             raise ClaroPBrokerValidationError(
                 error_code="api_success_false",
                 http_status=200,
-                safe_message="Portal Claro respondeu HTTP 200 com success=false.",
+                safe_message=f"Portal Claro respondeu HTTP 200 com success=false{suffix}."[:240],
+                diagnostic_meta=diag,
             )
         return {"payload": payload, "response": data}
 
@@ -785,7 +1065,8 @@ class SimulatedClaroPortalClient(ClaroPortalClient):
     def get_rec_detail(self, num_recup: str) -> dict[str, Any] | None:
         key = str(num_recup or "").strip()
         if key in self._detail_overrides:
-            return dict(self._detail_overrides[key])
+            unwrapped = unwrap_rec_detail(self._detail_overrides[key])
+            return dict(unwrapped) if isinstance(unwrapped, dict) else None
         item = self._store.get(key)
         return dict(item) if item else None
 

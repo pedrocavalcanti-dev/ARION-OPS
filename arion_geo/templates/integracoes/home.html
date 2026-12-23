@@ -22,32 +22,18 @@
 <section class="integration-home-section integration-primary-section" aria-labelledby="integration-sources-title">
   <header class="integration-section-heading"><div><p class="integration-eyebrow">VISÃO GERAL</p><h2 id="integration-sources-title">Conexões e serviços</h2></div><p>Abra uma integração para configurar credenciais, testar conexão ou consultar o histórico.</p></header>
   <div class="integration-cards integration-cards--portal" data-integration-grid>
-    <a class="integration-card integration-card--portal" data-integration-card href="{% url 'configuracoes:integracoes:cmdb' %}">
-      <div class="integration-card-top"><span class="integration-icon" aria-hidden="true">▧</span><span class="integration-source-badge">FONTE EXTERNA</span><span class="integration-status integration-status--{{ cmdb.status }}"><i></i>{{ cmdb.connection_status_display }}</span></div>
-      <h3>CMDB ServiceUp</h3><p class="integration-kind">API REST · OTRS GenericInterface</p>
-      {% if cmdb_run and cmdb_run.status == "running" %}<p class="integration-running"><i></i>Sincronização em andamento</p>{% endif %}
+    <a class="integration-card integration-card--portal" data-integration-card href="{% url 'configuracoes:integracoes:serviceup' %}">
+      <div class="integration-card-top"><span class="integration-icon" aria-hidden="true">▧</span><span class="integration-source-badge">FONTE EXTERNA UNIFICADA</span><span class="integration-status integration-status--{{ cmdb.status }}"><i></i>{{ cmdb.connection_status_display }}</span></div>
+      <h3>ServiceUp — CMDB e OTRS</h3><p class="integration-kind">API REST · OTRS GenericInterface (CMDB + Tickets)</p>
+      {% if cmdb_run and cmdb_run.status == "running" or otrs_fast and otrs_fast.status == "running" or otrs_full and otrs_full.status == "running" %}<p class="integration-running"><i></i>Sincronização em andamento</p>{% endif %}
+      {% if otrs_setup_notice %}<p class="integration-inline-warning">{{ otrs_setup_notice }}</p>{% endif %}
       <dl class="integration-facts integration-facts--compact">
-        <div><dt>Último teste</dt><dd>{% if cmdb.last_test_at %}{{ cmdb.last_test_at|date:"d/m/Y H:i" }}{% else %}Ainda não testada{% endif %}</dd></div>
-        <div><dt>Última sincronização</dt><dd>{% if cmdb_sync.last_success_at %}{{ cmdb_sync.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem leitura confirmada{% endif %}</dd></div>
-        <div><dt>Registros processados</dt><dd>{% if cmdb_sync.records_count != None %}{{ cmdb_sync.records_count }}{% else %}Não disponível{% endif %}</dd></div>
-        <div><dt>Latência de teste</dt><dd>{% if cmdb.last_latency_ms != None %}{{ cmdb.last_latency_ms }} ms{% else %}—{% endif %}</dd></div>
+        <div><dt>CMDB · última sync</dt><dd>{% if cmdb_sync.last_success_at %}{{ cmdb_sync.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem leitura{% endif %}{% if cmdb_sync.records_count != None %} · {{ cmdb_sync.records_count }} links{% endif %}</dd></div>
+        <div><dt>OTRS · última sync</dt><dd>{% if otrs_sync.last_success_at %}{{ otrs_sync.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem leitura{% endif %}{% if otrs_sync.records_count != None %} · {{ otrs_sync.records_count }} tickets{% endif %}</dd></div>
+        <div><dt>Latência CMDB / OTRS</dt><dd>{% if cmdb.last_latency_ms != None %}{{ cmdb.last_latency_ms }} ms{% else %}—{% endif %} / {% if otrs.last_latency_ms != None %}{{ otrs.last_latency_ms }} ms{% else %}—{% endif %}</dd></div>
+        <div><dt>Saúde dos espelhos</dt><dd>CMDB: {{ freshness.cmdb }} · OTRS: {{ freshness.otrs }}</dd></div>
       </dl>
-      {% if cmdb_sync.last_error %}<span class="integration-card-alert">Falha recente · veja o diagnóstico</span>{% endif %}
-      <span class="integration-link">Configuração e testes <span aria-hidden="true">→</span></span>
-    </a>
-
-    <a class="integration-card integration-card--portal" data-integration-card href="{% url 'configuracoes:integracoes:otrs' %}">
-      <div class="integration-card-top"><span class="integration-icon" aria-hidden="true">▤</span><span class="integration-source-badge">FONTE EXTERNA</span><span class="integration-status integration-status--{{ otrs.status }}"><i></i>{{ otrs.connection_status_display }}</span></div>
-      <h3>OTRS</h3><p class="integration-kind">MySQL · conexão somente leitura</p>
-      {% if otrs_fast and otrs_fast.status == "running" or otrs_full and otrs_full.status == "running" %}<p class="integration-running"><i></i>Sincronização em andamento</p>{% endif %}
-      {% if otrs_setup_notice %}<p class="integration-inline-warning">OTRS não configurado ou desabilitado neste ambiente. Abra a integração para revisar os requisitos de conexão segura.</p>{% endif %}
-      <dl class="integration-facts integration-facts--compact">
-        <div><dt>Último teste</dt><dd>{% if otrs.last_test_at %}{{ otrs.last_test_at|date:"d/m/Y H:i" }}{% else %}Ainda não testado{% endif %}</dd></div>
-        <div><dt>Última sincronização</dt><dd>{% if otrs_sync.last_success_at %}{{ otrs_sync.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem leitura confirmada{% endif %}</dd></div>
-        <div><dt>Registros processados</dt><dd>{% if otrs_sync.records_count != None %}{{ otrs_sync.records_count }}{% else %}Não disponível{% endif %}</dd></div>
-        <div><dt>Latência de teste</dt><dd>{% if otrs.last_latency_ms != None %}{{ otrs.last_latency_ms }} ms{% else %}—{% endif %}</dd></div>
-      </dl>
-      {% if otrs_sync.last_error %}<span class="integration-card-alert">Falha recente · veja o diagnóstico</span>{% endif %}
+      {% if cmdb_sync.last_error or otrs_sync.last_error %}<span class="integration-card-alert">Falha recente · veja o diagnóstico</span>{% endif %}
       <span class="integration-link">Configuração e testes <span aria-hidden="true">→</span></span>
     </a>
 
@@ -124,19 +110,19 @@
     </details>
 
     <details class="integration-diagnostic" data-integration-card>
-      <summary><span><strong>OTRS · espelho local</strong><small>Tickets da fila NOC - ATACADO</small></span><span class="integration-diagnostic-summary"><b>{{ otrs_tickets }}</b> tickets <i aria-hidden="true">·</i> <b>{{ otrs_open }}</b> OPEN/PENDING <i aria-hidden="true">·</i> {{ freshness.otrs }}</span></summary>
+      <summary><span><strong>OTRS · espelho local</strong><small>Cinco filas monitoradas via API GenericInterface ServiceUp</small></span><span class="integration-diagnostic-summary"><b>{{ otrs_tickets }}</b> tickets <i aria-hidden="true">·</i> <b>{{ otrs_open }}</b> OPEN/PENDING <i aria-hidden="true">·</i> {{ freshness.otrs }}</span></summary>
       <div class="integration-diagnostic-content">
         <dl class="integration-facts integration-facts--diagnostic">
           <div><dt>Última sincronização confirmada</dt><dd>{% if otrs_sync.last_success_at %}{{ otrs_sync.last_success_at|date:"d/m/Y H:i:s" }}{% else %}Ainda não sincronizado{% endif %}</dd></div>
-          <div><dt>Último teste</dt><dd>{% if otrs.last_test_at %}{{ otrs.last_test_at|date:"d/m/Y H:i:s" }}{% else %}Ainda não testado{% endif %}</dd></div>
+          <div><dt>Último FULL reconciliado</dt><dd>{% if otrs_sync.last_full_success_at %}{{ otrs_sync.last_full_success_at|date:"d/m/Y H:i:s" }}{% else %}Aguardando FULL{% endif %}</dd></div>
           <div><dt>Duração / registros</dt><dd>{% if otrs_sync %}{% if otrs_sync.last_duration_ms != None %}{{ otrs_sync.last_duration_ms }} ms{% else %}—{% endif %} / {% if otrs_sync.records_count != None %}{{ otrs_sync.records_count }}{% else %}—{% endif %}{% else %}—{% endif %}</dd></div>
           <div><dt>Worker</dt><dd>{% if worker_alive %}Ativo{% else %}Sem atividade{% endif %}</dd></div>
-          <div><dt>Última falha</dt><dd>{% if otrs_sync.last_error %}<span class="integration-error-copy">{{ otrs_sync.last_error }}</span>{% elif otrs_setup_notice %}Configuração pendente; abra os requisitos de conexão segura.{% else %}Sem falha registrada{% endif %}</dd></div>
+          <div><dt>Última falha</dt><dd>{% if otrs_sync.last_error %}<span class="integration-error-copy">{{ otrs_sync.last_error }}</span>{% elif otrs_setup_notice %}Configuração ServiceUp pendente.{% else %}Sem falha registrada{% endif %}</dd></div>
           <div><dt>Qualidade · correlação</dt><dd>{{ quality_correlation_status }}{% if quality_last_read %} · leitura {{ quality_last_read|date:"d/m/Y H:i" }}{% endif %}</dd></div>
           <div><dt>Vínculos confirmados no escopo</dt><dd>{{ quality_confirmed_links }}</dd></div>
           {% if otrs_retry_at %}<div><dt>Próxima tentativa</dt><dd>{{ otrs_retry_at|date:"d/m/Y H:i:s" }}</dd></div>{% endif %}
         </dl>
-        {% if otrs_sync.last_error or otrs_setup_notice %}<p class="integration-next-action">Ação sugerida: confira o túnel local, TLS, usuário somente leitura e nome do banco; depois execute o teste de conexão. O snapshot anterior permanece disponível durante uma falha.</p>{% endif %}
+        {% if otrs_sync.last_error or otrs_setup_notice %}<p class="integration-next-action">Ação sugerida: revise a URL HTTPS, TLS e credenciais na integração ServiceUp — CMDB e OTRS e execute o teste de conexão OTRS. O snapshot anterior permanece preservado.</p>{% endif %}
       </div>
     </details>
 

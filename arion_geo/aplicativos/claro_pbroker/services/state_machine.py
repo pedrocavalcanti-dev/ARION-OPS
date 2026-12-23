@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from aplicativos.auditoria.services import AuditService, sanitize_metadata
 
-from ..models import ClaroPBrokerEvent, ClaroPBrokerRecord, ClaroPBrokerState
+from ..models import AUTOMATED_RESPONSIBLE_LABEL, ClaroPBrokerEvent, ClaroPBrokerRecord, ClaroPBrokerState
 
 
 def record_pbroker_event(
@@ -34,7 +34,7 @@ def record_pbroker_event(
         if actor and getattr(actor, "is_authenticated", False):
             label = actor.get_full_name() or actor.get_username()
         else:
-            label = "worker"
+            label = AUTOMATED_RESPONSIBLE_LABEL
     event = ClaroPBrokerEvent.objects.create(
         record=record,
         previous_state=previous_state or "",

@@ -1,6 +1,46 @@
 {
-  "current_version": "1.4.2",
+  "current_version": "1.4.3",
   "releases": [
+    {
+      "version": "1.4.3",
+      "released_at": "2026-12-23",
+      "title": "ARION OPS 1.4.3 — ServiceUp Unificado, Automação Claro PBroker Homologada e Hardening de Produção",
+      "summary": "Unificação das integrações CMDB e OTRS via API GenericInterface ServiceUp (eliminando acesso direto ao MySQL remoto do OTRS), homologação em operação real da automação completa Claro PBroker (coleta, validação CMDB, Brevo SMTP, localização OTRS, registro confirmado na Claro com correção definitiva do HTTP 500), permissões granulares, reenvio manual auditado, correções dos formulários Brevo e health check HTTPS do supervisor Windows.",
+      "sections": [
+        {
+          "category": "ServiceUp Unificado (CMDB e OTRS via API REST)",
+          "items": [
+            "Unificação de CMDB e OTRS em um único conector autenticado na Central de Integrações (ServiceUp — CMDB e OTRS) utilizando a API HTTPS GenericInterface, eliminando a necessidade de acesso direto ao MySQL remoto do OTRS.",
+            "Preservação integral do MySQL operacional local do ARION OPS e dos espelhos históricos existentes (CMDBLinkMirror, OTRSTicket, relações Ticket–ConfigItem e histórico de backlog).",
+            "Cadências operacionais consolidadas no integration_worker: OTRS FAST a cada 2 minutos, OTRS FULL reconciliador a cada 30 minutos e CMDB FULL a cada 10 minutos."
+          ]
+        },
+        {
+          "category": "Claro PBroker — Automação Completa Homologada",
+          "items": [
+            "Fluxo ponta a ponta validado em operação real: coleta automática no Portal Claro, validação de designação (BL, BD e CLARO.UF.DESIGNAÇÃO) e CMDB (incluindo tratamento inteligente de CIs duplicados do mesmo circuito), consulta prévia contra duplicidades na Claro e no OTRS, envio via Brevo SMTP com template HTML oficial compatível com Gmail/OTRS, localização inequívoca de Ticket# via ServiceUp API, registro automático na Claro e confirmação obrigatória por releitura.",
+            "Correção definitiva do HTTP 500 no registro da Claro: desempacotamento correto do envelope GET /api/tickets/{num_recup} (chave ticket), envio integral do contrato atual da SPA (item_rec, iten_rec=num_bilhete_item_ot, data_retroativa, dh_registro_operadora, empresa_nome e operador), renovação de Bearer Token em 401 e diagnóstico HTTP sanitizado.",
+            "Atualização automática de RECs existentes quando a origem corrige a designação (com preservação auditada do valor anterior e desbloqueio automático), detecção estrita de divergência OTRS × Claro encaminhada a intervenção humana sem sobrescrita, e distinção clara entre Confirmado pelo ARION OPS, Registrado previamente na origem e Divergência OTRS × Claro.",
+            "Ações manuais no detalhamento da REC: Reenviar e-mail de tratativa (com permissão dedicada, confirmação, justificativa obrigatória e pré-verificação OTRS/Claro), Buscar novamente ticket OTRS, Reprocessar registro no Portal Claro (nunca reenviando e-mail em falha de registro), Vincular ticket manualmente e tratamento manual excepcional auditado para designações fora do padrão."
+          ]
+        },
+        {
+          "category": "Permissões, Interface, Brevo e Supervisor Windows",
+          "items": [
+            "Permissões granulares Claro PBroker integradas ao RBAC central (painel, visualização, atribuição, coleta, envio, reenvio, vínculo OTRS, registro Claro, reprocessamento, descarte, configuração e auditoria) e rótulo padronizado ARION OPS — Automação.",
+            "Correção dos formulários e testes Brevo SMTP/API REST em produção com armazenamento protegido de credenciais e acabamento visual dos botões e telas do Claro PBroker (incluindo alinhamento do botão Abrir painel operacional).",
+            "Correção do health check local do supervisor Windows (deploy/windows/run_process.py) com cabeçalho X-Forwarded-Proto: https compatível com SECURE_SSL_REDIRECT em produção, além de orientação de sincronização NTP (w32tm)."
+          ]
+        },
+        {
+          "category": "Banco de Dados e Ativação Segura em Produção",
+          "items": [
+            "Migrations aditivas compatíveis com MySQL 8+: claro_pbroker.0002_alter_claropbrokerrecord_state, claro_pbroker.0003_claropbrokerrecord_otrs_ticket_opened_at e claro_pbroker.0004_alter_claropbrokerrecord_options.",
+            "Automação real mantida desabilitada por padrão durante o deploy até validação/configuração das credenciais ServiceUp, Brevo e Portal Claro na interface administrativa."
+          ]
+        }
+      ]
+    },
     {
       "version": "1.4.2",
       "released_at": "2026-12-22",

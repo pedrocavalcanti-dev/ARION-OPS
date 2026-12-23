@@ -479,3 +479,171 @@ class BrevoClientTests(TestCase):
         self.assertFalse(confirmed.ok)
         self.assertFalse(confirmed.uncertain)
         self.assertEqual(confirmed.status_code, 400)
+
+    def test_api_rest_connection_distinguishes_dns_tls_network_and_timeout(self):
+        import socket
+        from urllib.error import URLError
+
+        client = BrevoTransactionalClient("test-key")
+        cases = (
+            (URLError(socket.gaierror(11001, "getaddrinfo failed")), "dns", "DNS"),
+            (URLError(ssl.SSLCertVerificationError("bad cert")), "tls", "certificado TLS"),
+            (URLError(ssl.SSLError("handshake error")), "tls", "negociação TLS"),
+            (URLError(ConnectionRefusedError("refused")), "network", "rede"),
+            (URLError(TimeoutError("timed out")), "timeout", "Timeout"),
+        )
+        for exc, expected_category, expected_text in cases:
+            with self.subTest(category=expected_category):
+                with patch("aplicativos.integracoes.clients.brevo._open_url", side_effect=exc):
+                    result = client.test_connection()
+                self.assertFalse(result.ok)
+                self.assertEqual(result.category, expected_category)
+                self.assertIn(expected_text, result.message)
+
+    def test_smtp_connection_distinguishes_dns_network_and_timeout(self):
+        import socket
+
+        class FailedBackend:
+            def __init__(self, error):
+                self.error = error
+                self.closed = False
+            def open(self): raise self.error
+            def close(self): self.closed = True
+
+        cases = (
+            (socket.gaierror(11001, "getaddrinfo failed"), "dns", "DNS"),
+            (ConnectionRefusedError("refused"), "network", "rede SMTP"),
+            (TimeoutError("timed out"), "timeout", "Timeout"),
+        )
+        for exc, expected_category, expected_text in cases:
+            with self.subTest(category=expected_category):
+                backend = FailedBackend(exc)
+                result = test_brevo_smtp_auth("user", "secret", backend_factory=lambda **kwargs: backend)
+                self.assertFalse(result.ok)
+                self.assertEqual(result.category, expected_category)
+                self.assertIn(expected_text, result.message)
+                self.assertTrue(backend.closed)
+
+
+class BrevoHotfixRegressionTests(ExternalAPITestCase):
+    @patch("aplicativos.integracoes.views.get_secret_protector")
+    def test_switching_between_smtp_and_api_rest_preserves_both_credentials(self, get_protector):
+        get_protector.return_value = self.protector
+        url = reverse("configuracoes:integracoes:brevo-save")
+
+        # 1. Save SMTP credentials
+        r1 = self.client.post(url, {
+            "send_method": "smtp",
+            "smtp_login": "relay@smtp-brevo.com",
+            "smtp_key": "smtp-secret-value-1",
+            "api_key": "",
+            "sender_name": "ARION OPS",
+            "sender_email": "noc@example.com",
+            "quality_recipient": "qualidade@example.com",
+            "routing_test_recipient": "homolog@example.com",
+            "quality_cc": "cc@example.com",
+            "reply_to": "reply@example.com",
+        })
+        self.assertEqual(r1.status_code, 302)
+
+        # 2. Switch to API REST and save API key without smtp_login in POST
+        r2 = self.client.post(url, {
+            "send_method": "api_rest",
+            "api_key": "xkeysib-api-secret-value-2",
+            "sender_name": "ARION OPS",
+            "sender_email": "noc@example.com",
+            "quality_recipient": "qualidade@example.com",
+            "routing_test_recipient": "homolog@example.com",
+            "quality_cc": "cc@example.com",
+            "reply_to": "reply@example.com",
+        })
+        self.assertEqual(r2.status_code, 302)
+        integration = ExternalAPIIntegration.objects.get(provider="brevo")
+        self.assertEqual(integration.config["send_method"], "api_rest")
+        self.assertEqual(integration.config["smtp_login"], "relay@smtp-brevo.com")
+        self.assertEqual(self.protector.unprotect(integration.smtp_secret_ciphertext), "smtp-secret-value-1")
+        self.assertEqual(self.protector.unprotect(integration.secret_ciphertext), "xkeysib-api-secret-value-2")
+        self.assertFalse(integration.allow_real_sends)
+
+        # 3. Switch back to SMTP with blank keys — both keys remain intact
+        r3 = self.client.post(url, {
+            "send_method": "smtp",
+            "smtp_login": "relay@smtp-brevo.com",
+            "smtp_key": "",
+            "api_key": "",
+            "sender_name": "ARION OPS",
+            "sender_email": "noc@example.com",
+            "quality_recipient": "qualidade@example.com",
+            "routing_test_recipient": "homolog@example.com",
+            "quality_cc": "cc@example.com",
+            "reply_to": "reply@example.com",
+        })
+        self.assertEqual(r3.status_code, 302)
+        integration.refresh_from_db()
+        self.assertEqual(integration.config["send_method"], "smtp")
+        self.assertEqual(self.protector.unprotect(integration.smtp_secret_ciphertext), "smtp-secret-value-1")
+        self.assertEqual(self.protector.unprotect(integration.secret_ciphertext), "xkeysib-api-secret-value-2")
+
+    @patch("aplicativos.integracoes.views.get_secret_protector")
+    def test_validation_error_preserves_non_sensitive_fields_and_renders_summary_without_secrets(self, get_protector):
+        get_protector.return_value = self.protector
+        secret = "never-echo-this-smtp-secret"
+        response = self.client.post(reverse("configuracoes:integracoes:brevo-save"), {
+            "send_method": "smtp",
+            "smtp_login": "",
+            "smtp_key": secret,
+            "sender_name": "ARION OPS Qualidade",
+            "sender_email": "noc@example.com",
+            "quality_recipient": "qualidade@example.com",
+            "enabled": "on",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "data-brevo-error-summary")
+        self.assertContains(response, "Informe o login SMTP.")
+        self.assertContains(response, "ARION OPS Qualidade")
+        self.assertContains(response, "noc@example.com")
+        self.assertNotContains(response, secret)
+
+    def test_dpapi_failure_on_save_logs_sanitized_code_and_shows_clear_error(self):
+        from .services.errors import SecretStorageUnavailable
+
+        failing_protector = MagicMock()
+        failing_protector.protect.side_effect = SecretStorageUnavailable(error_code="winerror_0x8009000b")
+        secret = "top-secret-key-never-logged"
+        with patch("aplicativos.integracoes.views.get_secret_protector", return_value=failing_protector), \
+             self.assertLogs("aplicativos.integracoes.views", level="WARNING") as captured:
+            response = self.client.post(reverse("configuracoes:integracoes:brevo-save"), {
+                "send_method": "api_rest",
+                "api_key": secret,
+                "sender_name": "ARION OPS",
+                "sender_email": "noc@example.com",
+                "quality_recipient": "qualidade@example.com",
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "DPAPI")
+        self.assertNotContains(response, secret)
+        log_output = "\n".join(captured.output)
+        self.assertIn("winerror_0x8009000b", log_output)
+        self.assertIn("secret_protection", log_output)
+        self.assertNotIn(secret, log_output)
+
+    @patch("aplicativos.integracoes.views.get_secret_protector")
+    def test_explicit_revoke_removes_both_credentials_and_disables_sends(self, get_protector):
+        get_protector.return_value = self.protector
+        integration = ExternalAPIIntegration.objects.create(
+            provider="brevo",
+            name="Brevo",
+            enabled=True,
+            allow_real_sends=True,
+            secret_ciphertext=self.protector.protect("rest-key"),
+            smtp_secret_ciphertext=self.protector.protect("smtp-key"),
+            config={"send_method": "smtp", "smtp_login": "relay@smtp-brevo.com"},
+        )
+        response = self.client.post(reverse("configuracoes:integracoes:brevo-revoke"))
+        self.assertEqual(response.status_code, 302)
+        integration.refresh_from_db()
+        self.assertEqual(integration.secret_ciphertext, "")
+        self.assertEqual(integration.smtp_secret_ciphertext, "")
+        self.assertFalse(integration.enabled)
+        self.assertFalse(integration.allow_real_sends)
+

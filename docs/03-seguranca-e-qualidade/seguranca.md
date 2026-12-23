@@ -1,7 +1,7 @@
 # Arquitetura de Segurança — ARION OPS
 
 **Produto:** ARION OPS — NOC ATACADO
-**Versão de referência do código:** `1.4.0` (`docs/08-releases/releases.json` / `arion_geo/config/releases.py`). A auditoria de segurança 1.3.0 permanece como baseline histórica, sem certificação automática das alterações posteriores.
+**Versão de referência do código:** `1.4.3` (`docs/08-releases/releases.json` / `arion_geo/config/releases.py`). A auditoria de segurança 1.3.0 permanece como baseline histórica, sem certificação automática das alterações posteriores.
 **Empresa:** ARION Serviços de Telecomunicações
 **Concepção e desenvolvimento:** Pedro Cavalcanti
 **Declaração institucional:** Segurança validada no escopo e na versão avaliados.
@@ -129,14 +129,12 @@ Django (SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https"))
 
 ---
 
-## 12. OTRS
+## 12. OTRS e ServiceUp Unificado
 
-- O cliente `OTRSReadOnlyClient` (`arion_geo/aplicativos/integracoes/clients/otrs.py`) impõe múltiplas barreiras técnicas de somente leitura:
-  1. Executa `SET SESSION TRANSACTION READ ONLY` imediatamente ao abrir a conexão;
-  2. Permite apenas instruções iniciadas por `SELECT` (ou `SHOW`/`DESCRIBE` internos), rejeitando `;` e qualquer palavra-chave de escrita ou efeito colateral (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `GRANT`, `INTO OUTFILE`, `SLEEP`, `GET_LOCK`);
-  3. Valida nomes de tabelas e colunas contra o catálogo descoberto em `information_schema` e regex estrita `^[A-Za-z0-9_$]+$`;
-  4. Bloqueia e mascara colunas/tabelas sensíveis (`pw`, `password`, `token`, `secret`, `session`, `customer_user`, `article`, `a_body`, `internal_note`).
-- **TLS fail-closed:** Remoto exige TLS validado por padrão; loopback permite acesso local. Existe exceção temporária restrita ao host exato em `ARION_OTRS_LEGACY_NO_TLS_HOST`, somente com `use_tls=False` **e** `allow_insecure_remote=True`. Não se aplica a CMDB/Brevo/banco principal. Tráfego nessa exceção não é cifrado e sua retirada depende da correção da infraestrutura. Leitura específica transitória de artigos para QID não libera corpos/anexos pelo cliente genérico.
+- A partir da release **1.4.3**, a leitura de **CMDB** e **OTRS** é executada de forma unificada pelo cliente HTTPS `ServiceUpClient` (`arion_geo/aplicativos/integracoes/clients/serviceup.py`) via **GenericInterface REST** (`SessionCreate`, `ConfigItemSearch`, `ConfigItemGet`, `TicketSearch`, `TicketGet`, `TicketHistory`), **eliminando a necessidade de acesso direto ao MySQL remoto do OTRS** e preservando estritamente operação somente leitura nas fontes oficiais.
+- URLs exigem obrigatoriamente esquema `https://` com validação TLS (`verify_tls=True` padrão), credenciais armazenadas cifradas via `get_secret_protector()` (DPAPI no Windows / `FernetEnvSecretProtector` em Linux) e nunca retornadas ao frontend ou gravadas em logs/auditoria.
+- O cliente legado `OTRSReadOnlyClient` (`arion_geo/aplicativos/integracoes/clients/otrs.py`) permanece isolado com barreiras somente leitura (`SET SESSION TRANSACTION READ ONLY`, whitelist `SELECT` e mascaramento de colunas sensíveis) apenas para compatibilidade histórica controlada.
+- **Claro PBroker (1.4.3):** possui 13 permissões granulares no RBAC (incluindo permissão dedicada `resend_pbroker_email` para reenvio manual e tratamento excepcional), aplica Data Scope (`CLARO ∩ Projetos`) no backend, mantém operações externas reais desabilitadas por padrão durante o deploy, realiza pré-verificação fail-closed contra Portal Claro e OTRS antes de qualquer disparo real, nunca sobrescreve chamados divergentes na Claro, sanitiza todos os diagnósticos HTTP (sem Bearer token, cookies ou senhas) e isola sessões/credenciais de DEV em relação à produção.
 
 ---
 

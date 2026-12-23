@@ -18,19 +18,30 @@ from aplicativos.auditoria.services import AuditService
 from aplicativos.configuracoes.access_control import is_system_admin
 
 from .clients.cmdb import CMDBClient
-from .clients.factory import configured_otrs_client, otrs_configuration_notice
+from .clients.factory import (
+    configured_cmdb_client,
+    configured_otrs_client,
+    normalize_serviceup_config,
+    otrs_configuration_notice,
+    resolve_serviceup_integration,
+    serviceup_configuration_notice,
+)
+from .clients.serviceup import ServiceUpClient
 from .forms import (
     ArionDatabaseCandidateForm, BrevoConfigurationForm, CMDBConfigurationForm, CMDBGetForm,
-    CMDBSearchForm, MapboxConfigurationForm, OTRSConfigurationForm,
+    CMDBSearchForm, MapboxConfigurationForm, ServiceUpConfigurationForm,
 )
 from .models import (
     CMDBLinkMirror, CMDBOperatorMirror, ExternalAPIHealthCheck, ExternalAPIIntegration,
-    Integration, IntegrationLease, IntegrationRun, IntegrationSyncState, OTRSTicket,
+    Integration, IntegrationLease, IntegrationRun, IntegrationSyncState,
+    OTRSBacklogCheckpoint, OTRSBacklogHistory, OTRSTicket,
 )
+from .otrs_queues import COCKPIT_QUEUE_NAMES, NOC_HISTORY_SCOPE
 from .services.errors import (
     IntegrationError,
     IntegrationNotConfigured,
     OTRSCredentialMissingError,
+    SecretStorageUnavailable,
 )
 from .services.integration_health import status_after_otrs_failure
 from .services.secrets import get_secret_protector
@@ -57,10 +68,12 @@ from .services.arion_database_migration import (
 logger = logging.getLogger(__name__)
 
 INTEGRATION_DEFAULTS = {
-    Integration.Key.CMDB: {"name": "CMDB ServiceUp", "kind": "API REST · GenericInterface"},
-    Integration.Key.OTRS: {"name": "OTRS MySQL", "kind": "MySQL · somente leitura"},
+    Integration.Key.CMDB: {"name": "ServiceUp — CMDB e OTRS", "kind": "API REST · OTRS GenericInterface"},
+    Integration.Key.OTRS: {"name": "ServiceUp — OTRS (API)", "kind": "API REST · OTRS GenericInterface"},
     Integration.Key.CLARO_PBROKER: {"name": "Claro PBroker", "kind": "Portal externo · automação"},
 }
+
+LEGACY_OTRS_SQL_CONFIG_KEYS = ("host", "port", "database", "use_tls", "ssl_ca", "ssl_verify", "allow_insecure_remote")
 
 
 def get_integration(key):
@@ -108,22 +121,18 @@ def _admin_context_for_integration(request, section, **extra):
 
 
 def _configuration_form(integration):
-    initial = {**(integration.config or {}), "username": integration.username, "password": ""}
-    if integration.key == Integration.Key.CMDB:
-        return CMDBConfigurationForm(initial=initial)
-    return OTRSConfigurationForm(initial=initial)
+    target = resolve_serviceup_integration(integration)
+    normalized = normalize_serviceup_config(target.config if target else {})
+    initial = {
+        **normalized,
+        "username": target.username if target else "",
+        "password": "",
+    }
+    return ServiceUpConfigurationForm(initial=initial)
 
 
 def _cmdb_client(integration):
-    if not integration.credentials_configured:
-        raise IntegrationNotConfigured()
-    password = get_secret_protector().unprotect(integration.secret_ciphertext)
-    config = integration.config or {}
-    return CMDBClient(
-        base_url=config.get("base_url", ""), username=integration.username, password=password,
-        timeout=config.get("timeout", 15), verify_tls=config.get("verify_tls", True),
-        batch_size=config.get("batch_size", 50),
-    )
+    return configured_cmdb_client(integration)
 
 
 def _otrs_client(integration):
@@ -510,34 +519,104 @@ def arion_migration_action(request, action):
     return redirect("configuracoes:integracoes:arion")
 
 
+def _serviceup_detail_context(request, *, form=None, search_form=None, get_form=None, active_tab=None, results=None, diagnostic_run=None):
+    integration = get_integration(Integration.Key.CMDB)
+    otrs = get_integration(Integration.Key.OTRS)
+    cmdb_state = IntegrationSyncState.objects.filter(key="cmdb").first()
+    otrs_state = IntegrationSyncState.objects.filter(key="otrs").first()
+    backlog_state = IntegrationSyncState.objects.filter(key="otrs_backlog_history").first()
+    _sync_integration_runtime_status(integration, cmdb_state)
+    _sync_integration_runtime_status(otrs, otrs_state)
+    if integration.status != Integration.Status.CONNECTED and otrs.status == Integration.Status.CONNECTED:
+        integration.status = Integration.Status.CONNECTED
+        if not integration.enabled and otrs.enabled:
+            integration.enabled = True
+
+    now = timezone.now()
+    cmdb_age = now - cmdb_state.last_success_at if cmdb_state and cmdb_state.last_success_at else None
+    otrs_age = now - otrs_state.last_success_at if otrs_state and otrs_state.last_success_at else None
+    freshness = {
+        "cmdb": "fresh" if cmdb_age and cmdb_age.total_seconds() <= 20 * 60 else "stale" if cmdb_state and cmdb_state.last_success_at else "unavailable",
+        "otrs": "fresh" if otrs_age and otrs_age.total_seconds() <= 5 * 60 else "stale" if otrs_state and otrs_state.last_success_at else "unavailable",
+    }
+    scoped_links = LinkQueryService.base(request.user)
+    scoped_link_counts = scoped_links.aggregate(
+        total=Count("pk"),
+        operators=Count("operator_id", distinct=True, filter=Q(operator__isnull=False, operator__name__gt="")),
+    )
+    scoped_tickets = TicketQueryService.base(request.user)
+    ticket_counts = scoped_tickets.aggregate(
+        total=Count("pk"),
+        open=Count("pk", filter=Q(business_status__in=BACKLOG_STATUSES)),
+    )
+    queue_counts_map = {
+        row["queue_name"]: row["total"]
+        for row in scoped_tickets.filter(is_present_in_queue=True).values("queue_name").annotate(total=Count("id"))
+    }
+    monitored_queues = [
+        {"name": qname, "tickets": queue_counts_map.get(qname, 0)}
+        for qname in COCKPIT_QUEUE_NAMES
+    ]
+    backlog_history = OTRSBacklogHistory.objects.filter(queue_name=NOC_HISTORY_SCOPE).first()
+    latest_checkpoint = OTRSBacklogCheckpoint.objects.order_by("-slot_at").first()
+    runs = IntegrationRun.objects.filter(
+        integration__key__in=(Integration.Key.CMDB, Integration.Key.OTRS),
+    ).select_related("integration", "triggered_by")[:12]
+
+    normalized_cfg = normalize_serviceup_config(integration.config)
+    return _admin_context_for_integration(
+        request,
+        "integrations",
+        integration=integration,
+        otrs_integration=otrs,
+        serviceup_config=normalized_cfg,
+        form=form or _configuration_form(integration),
+        search_form=search_form or CMDBSearchForm(),
+        get_form=get_form or CMDBGetForm(),
+        active_tab=active_tab or request.GET.get("tab", "overview"),
+        runs=runs,
+        results=results,
+        diagnostic_run=diagnostic_run,
+        sync_state=cmdb_state,
+        cmdb_sync=cmdb_state,
+        otrs_sync=otrs_state,
+        backlog_sync=backlog_state,
+        cmdb_run=IntegrationRun.objects.filter(operation=IntegrationRun.Operation.CMDB_SYNC).first(),
+        otrs_fast=IntegrationRun.objects.filter(operation=IntegrationRun.Operation.OTRS_FAST_SYNC).first(),
+        otrs_full=IntegrationRun.objects.filter(operation=IntegrationRun.Operation.OTRS_FULL_SYNC).first(),
+        freshness=freshness,
+        cmdb_links=scoped_link_counts["total"] or 0,
+        cmdb_operators=scoped_link_counts["operators"] or 0,
+        otrs_tickets=ticket_counts["total"] or 0,
+        otrs_open=ticket_counts["open"] or 0,
+        monitored_queues=monitored_queues,
+        backlog_history=backlog_history,
+        latest_checkpoint=latest_checkpoint,
+        available_operations=ServiceUpClient.AVAILABLE_OPERATIONS,
+        serviceup_setup_notice=serviceup_configuration_notice(integration),
+        otrs_setup_notice=otrs_configuration_notice(otrs),
+    )
+
+
+@login_required
+@require_GET
+def serviceup_detail(request):
+    _require_permission(request, "view_integrations")
+    return render(request, "integracoes/detail.html", _serviceup_detail_context(request))
+
+
 @login_required
 @require_GET
 def cmdb_detail(request):
     _require_permission(request, "view_integrations")
-    integration = get_integration(Integration.Key.CMDB)
-    cmdb_state = IntegrationSyncState.objects.filter(key="cmdb").first()
-    _sync_integration_runtime_status(integration, cmdb_state)
-    context = _admin_context_for_integration(
-        request, "integrations", integration=integration, form=_configuration_form(integration),
-        search_form=CMDBSearchForm(), get_form=CMDBGetForm(), active_tab=request.GET.get("tab", "overview"),
-        runs=integration.runs.all()[:8], results=None, sync_state=cmdb_state,
-    )
-    return render(request, "integracoes/detail.html", context)
+    return render(request, "integracoes/detail.html", _serviceup_detail_context(request))
 
 
 @login_required
 @require_GET
 def otrs_detail(request):
     _require_permission(request, "view_integrations")
-    integration = get_integration(Integration.Key.OTRS)
-    otrs_state = IntegrationSyncState.objects.filter(key="otrs").first()
-    _sync_integration_runtime_status(integration, otrs_state)
-    context = _admin_context_for_integration(
-        request, "integrations", integration=integration, form=_configuration_form(integration),
-        active_tab=request.GET.get("tab", "overview"), runs=integration.runs.all()[:8], results=None,
-        sync_state=otrs_state, otrs_setup_notice=otrs_configuration_notice(integration),
-    )
-    return render(request, "integracoes/detail.html", context)
+    return render(request, "integracoes/detail.html", _serviceup_detail_context(request))
 
 
 @login_required
@@ -549,12 +628,11 @@ def save_configuration(request, key):
 
 def _save_configuration_guarded(request, key):
     _require_permission(request, "manage_integrations")
-    if key not in INTEGRATION_DEFAULTS:
+    if key not in (*INTEGRATION_DEFAULTS.keys(), "serviceup"):
         from django.http import Http404
         raise Http404
-    integration = get_integration(key)
-    form_class = CMDBConfigurationForm if key == Integration.Key.CMDB else OTRSConfigurationForm
-    form = form_class(request.POST)
+    integration = get_integration(Integration.Key.CMDB)
+    form = ServiceUpConfigurationForm(request.POST)
     if form.is_valid():
         values = dict(form.cleaned_data)
         new_password = values.pop("password")
@@ -566,50 +644,82 @@ def _save_configuration_guarded(request, key):
                 encrypted = get_secret_protector().protect(new_password)
             except IntegrationError as exc:
                 form.add_error("password", exc.safe_message)
-                context = _admin_context_for_integration(request, "integrations", integration=integration, form=form, active_tab="configuration", runs=integration.runs.all()[:8], results=None)
-                if key == Integration.Key.CMDB:
-                    context.update(search_form=CMDBSearchForm(), get_form=CMDBGetForm())
-                return render(request, "integracoes/detail.html", context)
+                return render(
+                    request,
+                    "integracoes/detail.html",
+                    _serviceup_detail_context(request, form=form, active_tab="configuration"),
+                )
         changed = sorted(values.keys())
-        merged_config = {**(integration.config or {}), **values}
-        host_changed = values.get("host") != (integration.config or {}).get("host")
-        user_changed = bool(username and username != integration.username)
-        integration.config = merged_config
+        integration.name = INTEGRATION_DEFAULTS[Integration.Key.CMDB]["name"]
+        integration.kind = INTEGRATION_DEFAULTS[Integration.Key.CMDB]["kind"]
+        integration.config = normalize_serviceup_config(values)
         integration.username = username
         integration.secret_ciphertext = encrypted
         integration.status = Integration.Status.NOT_CONFIGURED
         integration.last_error = ""
-        update_fields = ["config", "username", "secret_ciphertext", "status", "last_error", "updated_at"]
-        if key == Integration.Key.OTRS and (host_changed or user_changed):
-            integration.accessible_databases = []
-            update_fields.append("accessible_databases")
-        integration.save(update_fields=update_fields)
-        AuditService.record(request=request, user=request.user, category="INTEGRATION", action="INTEGRATION_CONFIG_UPDATED", module="Integrações", description="Configuração da integração atualizada", obj=integration, metadata={"integration": key, "fields": changed})
+        integration.save(update_fields=["name", "kind", "config", "username", "secret_ciphertext", "status", "last_error", "updated_at"])
+
+        # Keep OTRS integration record aligned without duplicating secrets or retaining legacy SQL params.
+        otrs = get_integration(Integration.Key.OTRS)
+        cleaned_otrs_cfg = {
+            k: v for k, v in (otrs.config or {}).items()
+            if k not in LEGACY_OTRS_SQL_CONFIG_KEYS
+        }
+        cleaned_otrs_cfg["transport"] = "serviceup_api"
+        otrs.name = INTEGRATION_DEFAULTS[Integration.Key.OTRS]["name"]
+        otrs.kind = INTEGRATION_DEFAULTS[Integration.Key.OTRS]["kind"]
+        otrs.config = cleaned_otrs_cfg
+        otrs.enabled = integration.enabled
+        otrs.accessible_databases = []
+        otrs.status = Integration.Status.NOT_CONFIGURED
+        otrs.last_error = ""
+        otrs.save(update_fields=["name", "kind", "config", "enabled", "accessible_databases", "status", "last_error", "updated_at"])
+
+        AuditService.record(
+            request=request, user=request.user, category="INTEGRATION",
+            action="INTEGRATION_CONFIG_UPDATED", module="Integrações",
+            description="Configuração unificada ServiceUp (CMDB e OTRS) atualizada",
+            obj=integration, metadata={"integration": "serviceup", "fields": changed},
+        )
         if new_password:
-            AuditService.record(request=request, user=request.user, category="INTEGRATION", action="INTEGRATION_CREDENTIALS_UPDATED", module="Integrações", description="Credenciais da integração atualizadas", obj=integration, metadata={"integration": key, "credentials_configured": True})
-        messages.success(request, "Configuração salva com segurança.")
-        return redirect("configuracoes:integracoes:cmdb" if key == Integration.Key.CMDB else "configuracoes:integracoes:otrs")
-    detail_name = "configuracoes:integracoes:cmdb" if key == Integration.Key.CMDB else "configuracoes:integracoes:otrs"
-    context = _admin_context_for_integration(request, "integrations", integration=integration, form=form, active_tab="configuration", runs=integration.runs.all()[:8], results=None)
-    if key == Integration.Key.CMDB:
-        context.update(search_form=CMDBSearchForm(), get_form=CMDBGetForm())
-    return render(request, "integracoes/detail.html", context)
+            AuditService.record(
+                request=request, user=request.user, category="INTEGRATION",
+                action="INTEGRATION_CREDENTIALS_UPDATED", module="Integrações",
+                description="Credenciais unificadas ServiceUp (CMDB e OTRS) atualizadas",
+                obj=integration, metadata={"integration": "serviceup", "credentials_configured": True},
+            )
+        messages.success(request, "Configuração ServiceUp salva com segurança para CMDB e OTRS.")
+        return redirect("configuracoes:integracoes:serviceup")
+    return render(
+        request,
+        "integracoes/detail.html",
+        _serviceup_detail_context(request, form=form, active_tab="configuration"),
+    )
 
 
 @login_required
 @require_POST
 def toggle_integration(request, key):
     _require_permission(request, "manage_integrations")
-    integration = get_integration(key) if key in INTEGRATION_DEFAULTS else None
-    if integration is None:
+    if key not in (*INTEGRATION_DEFAULTS.keys(), "serviceup"):
         from django.http import Http404
         raise Http404
+    integration = get_integration(Integration.Key.CMDB)
     integration.enabled = not integration.enabled
     integration.save(update_fields=("enabled", "updated_at"))
+    # Synchronize OTRS operational enabled flag with the unified ServiceUp integration.
+    otrs = get_integration(Integration.Key.OTRS)
+    otrs.enabled = integration.enabled
+    otrs.save(update_fields=("enabled", "updated_at"))
     action = "INTEGRATION_ENABLED" if integration.enabled else "INTEGRATION_DISABLED"
-    AuditService.record(request=request, user=request.user, category="INTEGRATION", action=action, module="Integrações", description="Integração ativada" if integration.enabled else "Integração desativada", obj=integration, metadata={"integration": key, "enabled": integration.enabled})
-    messages.success(request, "Integração ativada." if integration.enabled else "Integração desativada.")
-    return redirect("configuracoes:integracoes:cmdb" if key == Integration.Key.CMDB else "configuracoes:integracoes:otrs")
+    AuditService.record(
+        request=request, user=request.user, category="INTEGRATION", action=action,
+        module="Integrações",
+        description="Integração ServiceUp ativada" if integration.enabled else "Integração ServiceUp desativada",
+        obj=integration, metadata={"integration": "serviceup", "enabled": integration.enabled},
+    )
+    messages.success(request, "Integração ServiceUp ativada." if integration.enabled else "Integração ServiceUp desativada.")
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -618,16 +728,25 @@ def remove_credentials(request, key):
     _require_permission(request, "manage_integrations")
     if request.POST.get("confirm") != "yes":
         messages.error(request, "Confirme a remoção das credenciais.")
-        return redirect("configuracoes:integracoes:cmdb" if key == Integration.Key.CMDB else "configuracoes:integracoes:otrs")
-    integration = get_object_or_404(Integration, key=key)
+        return redirect("configuracoes:integracoes:serviceup")
+    integration = get_integration(Integration.Key.CMDB)
     integration.username = ""
     integration.secret_ciphertext = ""
     integration.status = Integration.Status.NOT_CONFIGURED
     integration.last_error = ""
     integration.save(update_fields=("username", "secret_ciphertext", "status", "last_error", "updated_at"))
-    AuditService.record(request=request, user=request.user, category="INTEGRATION", action="INTEGRATION_CREDENTIALS_UPDATED", module="Integrações", description="Credenciais da integração removidas", obj=integration, metadata={"integration": key, "credentials_configured": False})
-    messages.success(request, "Credenciais removidas.")
-    return redirect("configuracoes:integracoes:cmdb" if key == Integration.Key.CMDB else "configuracoes:integracoes:otrs")
+    # Also scrub any legacy OTRS credentials if present.
+    Integration.objects.filter(key=Integration.Key.OTRS).update(
+        username="", secret_ciphertext="", status=Integration.Status.NOT_CONFIGURED, last_error="",
+    )
+    AuditService.record(
+        request=request, user=request.user, category="INTEGRATION",
+        action="INTEGRATION_CREDENTIALS_UPDATED", module="Integrações",
+        description="Credenciais unificadas ServiceUp removidas",
+        obj=integration, metadata={"integration": "serviceup", "credentials_configured": False},
+    )
+    messages.success(request, "Credenciais ServiceUp removidas.")
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -636,9 +755,12 @@ def cmdb_test(request):
     _require_permission(request, "view_integrations")
     _require_permission(request, "run_integrations")
     integration = get_integration(Integration.Key.CMDB)
-    run, _, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.TEST, callback=lambda: _cmdb_client(integration).test_connection())
-    messages.error(request, error) if error else messages.success(request, f"Conectado. Latência: {run.duration_ms} ms.")
-    return redirect("configuracoes:integracoes:cmdb")
+    run, _, error = _run_operation(
+        request=request, integration=integration, operation=IntegrationRun.Operation.TEST,
+        callback=lambda: _cmdb_client(integration).test_cmdb_connection(),
+    )
+    messages.error(request, error) if error else messages.success(request, f"CMDB ServiceUp conectado. Latência: {run.duration_ms} ms.")
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -650,18 +772,22 @@ def otrs_test(request):
 
     def test():
         client = _otrs_client(integration)
-        client.test_connection()
-        integration.accessible_databases = client.list_databases()
-        integration.save(update_fields=("accessible_databases", "updated_at"))
-        return integration.accessible_databases
+        return client.test_otrs_connection()
 
-    run, databases, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.TEST, callback=test)
+    run, outcome, error = _run_operation(
+        request=request, integration=integration, operation=IntegrationRun.Operation.TEST,
+        callback=test,
+    )
     if error:
         messages.error(request, error)
     else:
-        integration.refresh_from_db()
-        messages.success(request, f"Conectado. Latência: {run.duration_ms} ms. Bancos acessíveis: {len(integration.accessible_databases)}.")
-    return redirect("configuracoes:integracoes:otrs")
+        ops_count = len((outcome or {}).get("operations") or ())
+        messages.success(
+            request,
+            f"OTRS API conectado (Session, TicketSearch, TicketGet e TicketHistory). "
+            f"Latência: {run.duration_ms} ms · {ops_count} operações validadas.",
+        )
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -675,7 +801,10 @@ def cmdb_diagnose(request):
         form = CMDBGetForm(request.POST)
         search_form = CMDBSearchForm()
         if form.is_valid():
-            run, items, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.READ, callback=lambda: _cmdb_client(integration).get_items(form.cleaned_data["config_item_ids"]))
+            run, items, error = _run_operation(
+                request=request, integration=integration, operation=IntegrationRun.Operation.READ,
+                callback=lambda: _cmdb_client(integration).get_items(form.cleaned_data["config_item_ids"]),
+            )
             results = CMDBClient.sanitize_items(items or [])
         else:
             run, error, results = None, "Revise os ConfigItemID informados.", None
@@ -684,16 +813,25 @@ def cmdb_diagnose(request):
         form = CMDBGetForm()
         if search_form.is_valid():
             values = search_form.cleaned_data
-            callback = lambda: _cmdb_client(integration).search_items(class_name=values["class_name"], number=values["number"], name=values["name"], cixml_data=values["cixml_data"], limit=values["limit"])
-            run, items, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.READ, callback=callback)
+            callback = lambda: _cmdb_client(integration).search_items(
+                class_name=values["class_name"], number=values["number"],
+                name=values["name"], cixml_data=values["cixml_data"], limit=values["limit"],
+            )
+            run, items, error = _run_operation(
+                request=request, integration=integration, operation=IntegrationRun.Operation.READ,
+                callback=callback,
+            )
             results = CMDBClient.sanitize_items(items or [])
         else:
             run, error, results = None, "Revise os filtros informados.", None
     if error:
         messages.error(request, error)
     elif results is not None:
-        messages.success(request, f"Consulta concluída. Registros encontrados: {len(results)}.")
-    context = _admin_context_for_integration(request, "integrations", integration=integration, form=_configuration_form(integration), search_form=search_form, get_form=form, active_tab="diagnostics", runs=integration.runs.all()[:8], results=results, diagnostic_run=run)
+        messages.success(request, f"Consulta CMDB concluída. Registros encontrados: {len(results)}.")
+    context = _serviceup_detail_context(
+        request, search_form=search_form, get_form=form,
+        active_tab="diagnostics", results=results, diagnostic_run=run,
+    )
     return render(request, "integracoes/detail.html", context)
 
 
@@ -702,14 +840,11 @@ def cmdb_diagnose(request):
 def otrs_schema(request):
     _require_permission(request, "view_integrations")
     _require_permission(request, "inspect_integrations")
-    integration = get_integration(Integration.Key.OTRS)
-    tables, error, run = None, "", None
-    if integration.credentials_configured and integration.config.get("database"):
-        run, tables, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.INSPECTION, callback=lambda: _otrs_client(integration).list_tables())
-    elif not integration.config.get("database"):
-        error = "Selecione um banco na configuração para inspecionar as tabelas."
-    context = _admin_context_for_integration(request, "integrations", integration=integration, form=_configuration_form(integration), active_tab="schema", runs=integration.runs.all()[:8], tables=tables, results=None, schema_error=error, search=request.GET.get("q", "").strip())
-    return render(request, "integracoes/detail.html", context)
+    messages.info(
+        request,
+        "A inspeção direta de tabelas do MySQL remoto do OTRS foi desativada após a unificação via API GenericInterface ServiceUp.",
+    )
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -717,21 +852,11 @@ def otrs_schema(request):
 def otrs_table_detail(request, table_name):
     _require_permission(request, "view_integrations")
     _require_permission(request, "inspect_integrations")
-    integration = get_integration(Integration.Key.OTRS)
-
-    def inspect():
-        client = _otrs_client(integration)
-        return {
-            "columns": client.get_table_schema(table_name),
-            "indexes": client.get_table_indexes(table_name),
-            "foreign_keys": client.get_foreign_keys(table_name),
-            "sample_rows": client.get_sample_rows(table_name, page=request.GET.get("page", 1), page_size=50),
-        }
-
-    run, detail, error = _run_operation(request=request, integration=integration, operation=IntegrationRun.Operation.INSPECTION, callback=inspect)
-    page = request.GET.get("page", "1")
-    context = _admin_context_for_integration(request, "integrations", integration=integration, form=_configuration_form(integration), active_tab="schema", runs=integration.runs.all()[:8], table_name=table_name, table_detail=detail, schema_error=error, results=None, sample_page=page)
-    return render(request, "integracoes/detail.html", context)
+    messages.info(
+        request,
+        "A inspeção direta de tabelas do MySQL remoto do OTRS foi desativada após a unificação via API GenericInterface ServiceUp.",
+    )
+    return redirect("configuracoes:integracoes:serviceup")
 
 
 @login_required
@@ -750,6 +875,32 @@ def run_detail(request, pk):
     return render(request, "integracoes/run_detail.html", _admin_context_for_integration(request, "integrations", run=run))
 
 
+def _form_error_summary(form):
+    if not form or not form.errors:
+        return []
+    summary = []
+    for field_name, errors in form.errors.items():
+        if field_name == "__all__":
+            label = "Configuração"
+        elif field_name in form.fields:
+            label = str(form.fields[field_name].label or field_name)
+        else:
+            label = str(field_name)
+        for error in errors:
+            summary.append({"field": field_name, "label": label, "message": str(error)})
+    return summary
+
+
+def _brevo_method_auth_state(integration, method, *, credential_configured, latest_check):
+    if not credential_configured:
+        return "Não configurada"
+    if latest_check is not None:
+        return "Validada" if latest_check.status == ExternalAPIHealthCheck.Status.SUCCESS else "Falha no último teste"
+    if integration.health == ExternalAPIIntegration.Health.AVAILABLE:
+        return "Validada"
+    return "Credencial protegida (não testada)"
+
+
 def _external_api_page_context(request, provider, form=None):
     integration = ExternalAPIIntegration.objects.filter(provider=provider).first()
     has_database_record = integration is not None
@@ -757,6 +908,9 @@ def _external_api_page_context(request, provider, form=None):
     if integration is None:
         name = "Brevo" if provider == ExternalAPIIntegration.Provider.BREVO else "Mapbox"
         integration = ExternalAPIIntegration(provider=provider, name=name)
+    smtp_last_check = None
+    api_last_check = None
+    active_auth_status = ""
     if provider == ExternalAPIIntegration.Provider.BREVO:
         method = (integration.config or {}).get("send_method")
         if not method:
@@ -773,7 +927,22 @@ def _external_api_page_context(request, provider, form=None):
                 "api_credential_configured": bool(integration.secret_ciphertext),
                 "smtp_credential_configured": bool(integration.smtp_secret_ciphertext),
             })
-        credential_configured = bool(integration.smtp_secret_ciphertext if method == "smtp" else integration.secret_ciphertext)
+        elif form is not None and form.is_bound:
+            bound_method = str(form.data.get("send_method") or "").strip()
+            if bound_method in {"smtp", "api_rest"}:
+                method = bound_method
+        smtp_configured = bool(integration.smtp_secret_ciphertext)
+        api_configured = bool(integration.secret_ciphertext)
+        credential_configured = bool(smtp_configured if method == "smtp" else api_configured)
+        if integration.pk:
+            smtp_last_check = integration.checks.filter(method="smtp").exclude(
+                message__startswith="HOMOLOGAÇÃO ARION-ROUTE-",
+            ).order_by("-created_at", "-pk").first()
+            api_last_check = integration.checks.filter(method="api_rest").order_by("-created_at", "-pk").first()
+        active_last_check = smtp_last_check if method == "smtp" else api_last_check
+        active_auth_status = _brevo_method_auth_state(
+            integration, method, credential_configured=credential_configured, latest_check=active_last_check,
+        )
     else:
         if form is None and can_manage:
             enabled = integration.enabled if has_database_record else get_mapbox_runtime_state()["enabled"]
@@ -782,11 +951,16 @@ def _external_api_page_context(request, provider, form=None):
     return {
         "integration": integration,
         "api_form": form if can_manage else None,
+        "form_error_summary": _form_error_summary(form) if can_manage else [],
         "can_manage_integrations": can_manage,
         "can_test_integrations": request.user.has_perm("configuracoes.run_integrations"),
         "credential_configured": credential_configured,
+        "any_brevo_credential_configured": bool(integration.secret_ciphertext or integration.smtp_secret_ciphertext) if provider == ExternalAPIIntegration.Provider.BREVO else False,
         "api_credential_configured": bool(integration.secret_ciphertext) if provider == ExternalAPIIntegration.Provider.BREVO else False,
         "smtp_credential_configured": bool(integration.smtp_secret_ciphertext) if provider == ExternalAPIIntegration.Provider.BREVO else False,
+        "smtp_last_check": smtp_last_check,
+        "api_last_check": api_last_check,
+        "brevo_auth_status": active_auth_status,
         "checks": integration.checks.all()[:10] if integration.pk else (),
         "mapbox_runtime": get_mapbox_runtime_state() if provider == ExternalAPIIntegration.Provider.MAPBOX else None,
         "allow_real_sends": integration.allow_real_sends if provider == ExternalAPIIntegration.Provider.BREVO else False,
@@ -825,16 +999,22 @@ def brevo_save(request):
             form.add_error("api_key", "Cadastre a API Key antes de habilitar a integração.")
         else:
             integration = current or ExternalAPIIntegration(provider=ExternalAPIIntegration.Provider.BREVO, name="Brevo")
-            previous_enabled, previous_config = integration.enabled, integration.config or {}
+            previous_enabled, previous_config = integration.enabled, dict(integration.config or {})
             previous_allow_real_sends = integration.allow_real_sends
+            # Preserve smtp_login if omitted during an API REST POST.
+            smtp_login_value = values["smtp_login"]
+            if values["send_method"] == "api_rest" and "smtp_login" not in request.POST:
+                smtp_login_value = str(previous_config.get("smtp_login") or "").strip()
+            stage = "secret_protection"
             try:
                 if values["api_key"]:
                     integration.secret_ciphertext = get_secret_protector().protect(values["api_key"])
                 if values["smtp_key"]:
                     integration.smtp_secret_ciphertext = get_secret_protector().protect(values["smtp_key"])
+                stage = "database_save"
                 integration.config = {
                     "send_method": values["send_method"],
-                    "smtp_login": values["smtp_login"],
+                    "smtp_login": smtp_login_value,
                     "smtp_host": "smtp-relay.brevo.com", "smtp_port": 587, "smtp_starttls": True,
                     "quality_recipient_validated": values["quality_recipient_validated"],
                     "sender_name": values["sender_name"], "sender_email": values["sender_email"],
@@ -847,8 +1027,25 @@ def brevo_save(request):
                 integration.allow_real_sends = values["allow_real_sends"]
                 integration.updated_by = request.user
                 integration.save()
-            except Exception:
-                form.add_error(None, "Não foi possível proteger e salvar a configuração Brevo neste processo.")
+            except SecretStorageUnavailable as exc:
+                logger.warning(
+                    "Brevo configuration save failed stage=%s exception=%s error_code=%s user_id=%s",
+                    stage, type(exc).__name__, exc.error_code or "none", request.user.pk,
+                )
+                error_msg = (
+                    "Não foi possível proteger a credencial Brevo com DPAPI neste processo. "
+                    "Verifique o perfil da conta de serviço do Windows e os logs sanitizados."
+                )
+                form.add_error(None, error_msg)
+                messages.error(request, error_msg)
+            except Exception as exc:
+                logger.warning(
+                    "Brevo configuration save failed stage=%s exception=%s user_id=%s",
+                    stage, type(exc).__name__, request.user.pk,
+                )
+                error_msg = "Não foi possível salvar a configuração Brevo no banco de dados. Consulte os logs sanitizados."
+                form.add_error(None, error_msg)
+                messages.error(request, error_msg)
             else:
                 if values["api_key"]:
                     AuditService.record(request=request, category="INTEGRATION", action="EXTERNAL_API_CREDENTIAL_SAVED",
@@ -870,8 +1067,22 @@ def brevo_save(request):
                     AuditService.record(request=request, category="INTEGRATION", action="BREVO_REAL_SEND_AUTHORIZATION_CHANGED",
                         module="APIs Externas", description="Autorização de envio real da Brevo alterada", obj=integration,
                         metadata={"provider": "brevo", "allow_real_sends": integration.allow_real_sends})
-                messages.success(request, "Configuração Brevo salva. A autorização de envio real foi atualizada.")
+                success_note = (
+                    "Configuração Brevo salva. A autorização de envio real foi atualizada."
+                    if previous_allow_real_sends != integration.allow_real_sends
+                    else "Configuração Brevo salva com sucesso."
+                )
+                messages.success(request, success_note)
                 return redirect("configuracoes:integracoes:brevo")
+    if form.errors:
+        logger.warning(
+            "Brevo configuration validation failed fields=%s send_method=%s user_id=%s",
+            sorted(form.errors.keys()),
+            str(request.POST.get("send_method") or ""),
+            request.user.pk,
+        )
+        if not form.non_field_errors():
+            messages.error(request, "Não foi possível salvar a configuração Brevo. Revise os campos destacados abaixo.")
     return render(request, "integracoes/brevo.html", _external_api_page_context(request, ExternalAPIIntegration.Provider.BREVO, form))
 
 
@@ -882,26 +1093,34 @@ def brevo_test(request):
     _require_permission(request, "run_integrations")
     integration = ExternalAPIIntegration.objects.filter(provider=ExternalAPIIntegration.Provider.BREVO).first()
     if not integration or not integration.secret_ciphertext:
-        messages.warning(request, "Cadastre uma API Key antes de testar a conexão.")
+        messages.warning(request, "Cadastre e salve uma API Key antes de testar a conexão.")
         return redirect("configuracoes:integracoes:brevo")
     latency = None
     status_code = None
     error_code = ""
+    category = ""
     try:
         api_key = decrypt_external_api_secret(integration)
-    except Exception:
-        message, success = "Não foi possível recuperar a credencial protegida por DPAPI neste processo.", False
+        if not api_key:
+            raise ValueError("empty")
+    except Exception as exc:
+        logger.warning(
+            "Brevo API REST test decrypt failed exception=%s error_code=%s user_id=%s",
+            type(exc).__name__, getattr(exc, "error_code", "") or "none", request.user.pk,
+        )
+        message, success, category = "Não foi possível recuperar a credencial protegida por DPAPI neste processo.", False, "credentials"
     else:
         try:
             outcome = BrevoTransactionalClient(api_key).test_connection()
             message, latency, success = outcome.message, outcome.latency_ms, outcome.ok
-            status_code, error_code = outcome.status_code, outcome.error_code
-        except Exception:
-            message, success = "Falha segura ao iniciar o teste de autenticação Brevo.", False
+            status_code, error_code, category = outcome.status_code, outcome.error_code, outcome.category
+        except Exception as exc:
+            logger.warning("Brevo API REST test execution failed exception=%s user_id=%s", type(exc).__name__, request.user.pk)
+            message, success, category = "Falha segura ao iniciar o teste de autenticação Brevo.", False, "provider"
     integration.last_test_at = timezone.now()
     integration.last_latency_ms = latency
     integration.health = ExternalAPIIntegration.Health.AVAILABLE if success else ExternalAPIIntegration.Health.ERROR
-    integration.last_error = "" if success else message
+    integration.last_error = "" if success else message[:240]
     if success:
         integration.last_success_at = integration.last_test_at
     integration.save(update_fields=("last_test_at", "last_latency_ms", "health", "last_error", "last_success_at", "updated_at"))
@@ -909,13 +1128,13 @@ def brevo_test(request):
         integration=integration,
         method="api_rest",
         status=ExternalAPIHealthCheck.Status.SUCCESS if success else ExternalAPIHealthCheck.Status.ERROR,
-        message=message, latency_ms=latency, checked_by=request.user,
+        message=message[:240], latency_ms=latency, checked_by=request.user,
     )
     AuditService.record(request=request, category="INTEGRATION", action="EXTERNAL_API_TESTED",
         module="APIs Externas", description="Teste de autenticação da Brevo executado",
         obj=integration, result="SUCCESS" if success else "FAILURE",
-        metadata={"provider": "brevo", "latency_ms": latency, "check_id": check.pk,
-                  "http_status": status_code, "brevo_error_code": error_code or None})
+        metadata={"provider": "brevo", "method": "api_rest", "latency_ms": latency, "check_id": check.pk,
+                  "http_status": status_code, "brevo_error_code": error_code or None, "category": category or None})
     (messages.success if success else messages.error)(request, message)
     return redirect("configuracoes:integracoes:brevo")
 
@@ -928,34 +1147,48 @@ def brevo_smtp_test(request):
     integration = ExternalAPIIntegration.objects.filter(provider=ExternalAPIIntegration.Provider.BREVO).first()
     config = integration.config or {} if integration else {}
     if not integration or not integration.smtp_secret_ciphertext or not config.get("smtp_login"):
-        messages.warning(request, "Cadastre login e chave SMTP antes de testar a conexão.")
+        messages.warning(request, "Cadastre e salve login e chave SMTP antes de testar a conexão.")
         return redirect("configuracoes:integracoes:brevo")
     started = timezone.now()
+    latency = None
+    status_code = None
+    category = ""
     try:
         password = decrypt_external_api_smtp_secret(integration)
         if not password:
             raise ValueError("empty")
-        outcome = test_brevo_smtp_auth(config["smtp_login"], password)
-        message, latency, success, status_code = outcome.message, outcome.latency_ms, outcome.ok, outcome.error_code
-    except Exception:
-        message, latency, success, status_code = "Não foi possível recuperar a credencial SMTP protegida por DPAPI.", None, False, None
+    except Exception as exc:
+        logger.warning(
+            "Brevo SMTP test decrypt failed exception=%s error_code=%s user_id=%s",
+            type(exc).__name__, getattr(exc, "error_code", "") or "none", request.user.pk,
+        )
+        message, success, category = "Não foi possível recuperar a credencial SMTP protegida por DPAPI neste processo.", False, "credentials"
+    else:
+        try:
+            outcome = test_brevo_smtp_auth(str(config["smtp_login"]).strip(), password)
+            message, latency, success, status_code, category = (
+                outcome.message, outcome.latency_ms, outcome.ok, outcome.error_code, outcome.category,
+            )
+        except Exception as exc:
+            logger.warning("Brevo SMTP test execution failed exception=%s user_id=%s", type(exc).__name__, request.user.pk)
+            message, success, category = "Falha segura ao iniciar o teste de autenticação SMTP Brevo.", False, "provider"
     integration.last_test_at = started
     integration.last_latency_ms = latency
     integration.health = ExternalAPIIntegration.Health.AVAILABLE if success else ExternalAPIIntegration.Health.ERROR
-    integration.last_error = "" if success else message
+    integration.last_error = "" if success else message[:240]
     if success:
         integration.last_success_at = started
     integration.save(update_fields=("last_test_at", "last_latency_ms", "health", "last_error", "last_success_at", "updated_at"))
     check = ExternalAPIHealthCheck.objects.create(
         integration=integration, status=ExternalAPIHealthCheck.Status.SUCCESS if success else ExternalAPIHealthCheck.Status.ERROR,
         method="smtp",
-        message=message, latency_ms=latency, checked_by=request.user,
+        message=message[:240], latency_ms=latency, checked_by=request.user,
     )
     AuditService.record(request=request, category="INTEGRATION", action="BREVO_SMTP_AUTH_TESTED",
         module="APIs Externas", description="Teste de autenticação SMTP Brevo executado",
         obj=integration, result="SUCCESS" if success else "FAILURE",
         metadata={"provider": "brevo", "method": "smtp", "latency_ms": latency,
-                  "check_id": check.pk, "smtp_status_code": status_code})
+                  "check_id": check.pk, "smtp_status_code": status_code, "category": category or None})
     (messages.success if success else messages.error)(request, message)
     return redirect("configuracoes:integracoes:brevo")
 

@@ -114,9 +114,22 @@ class QualityTreatmentCreationTests(QualityModuleTestCase):
             'ReincidÃªncia confirmada')
         self.support_ticket = self.create_ticket(link=self.link, external_id=91231)
         from .services.tq_otrs_correlation import quality_queue_names
-        Integration.objects.create(key=Integration.Key.OTRS, name='OTRS', kind=
-            'MySQL', enabled=True, username='test-reader', secret_ciphertext=
-            'protected-test', config={'host': 'otrs.test', 'database': 'otrs'})
+        Integration.objects.create(
+            key=Integration.Key.CMDB,
+            name='ServiceUp — CMDB e OTRS',
+            kind='API REST · OTRS GenericInterface',
+            enabled=True,
+            username='test-reader',
+            secret_ciphertext='protected-test',
+            config={'base_url': 'https://serviceup.test/otrs/nph-genericinterface.pl/Webservice'},
+        )
+        Integration.objects.create(
+            key=Integration.Key.OTRS,
+            name='ServiceUp — OTRS (API)',
+            kind='API REST · OTRS GenericInterface',
+            enabled=True,
+            config={'transport': 'serviceup_api'},
+        )
         for queue_name in quality_queue_names():
             QualityCorrelationCheckpoint.objects.create(queue_name=queue_name,
                 last_success_at=timezone.now())

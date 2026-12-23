@@ -2,6 +2,10 @@
 
 from aplicativos.integracoes.models import Integration
 from aplicativos.integracoes.services.errors import (
+    CMDBAuthenticationError,
+    CMDBTLSFailure,
+    CMDBTimeoutError,
+    CMDBUnavailableError,
     IntegrationNotConfigured,
     OTRSAuthenticationError,
     OTRSConnectionRefusedError,
@@ -10,6 +14,8 @@ from aplicativos.integracoes.services.errors import (
     OTRSCredentialMissingError,
     OTRSDatabaseNotFoundError,
     OTRSHostUnreachableError,
+    OTRSPermissionError,
+    OTRSRateLimitError,
     OTRSTLSRequiredError,
     OTRSTLSError,
     OTRSTimeoutError,
@@ -23,6 +29,9 @@ _CONFIGURATION_FAILURES = (
     OTRSCredentialDecryptionError,
     OTRSCredentialInvalidError,
     OTRSAuthenticationError,
+    OTRSPermissionError,
+    CMDBAuthenticationError,
+    CMDBTLSFailure,
     OTRSDatabaseNotFoundError,
     OTRSTLSRequiredError,
     OTRSTLSError,
@@ -32,6 +41,9 @@ _TRANSPORT_FAILURES = (
     OTRSHostUnreachableError,
     OTRSTimeoutError,
     OTRSUnavailableError,
+    OTRSRateLimitError,
+    CMDBTimeoutError,
+    CMDBUnavailableError,
 )
 
 

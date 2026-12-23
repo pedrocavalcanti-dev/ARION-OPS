@@ -21,13 +21,20 @@ class ArionDatabaseCandidateForm(forms.Form):
         return cleaned
 
 
-class CMDBConfigurationForm(forms.Form):
-    base_url = forms.URLField(label="URL base", max_length=500, widget=forms.URLInput(attrs={"placeholder": "https://servidor/otrs/nph-genericinterface.pl/Webservice/"}))
+class ServiceUpConfigurationForm(forms.Form):
+    base_url = forms.URLField(
+        label="URL do Web Service",
+        max_length=500,
+        widget=forms.URLInput(attrs={"placeholder": "https://servidor/otrs/nph-genericinterface.pl/Webservice"}),
+        help_text="Endpoint HTTPS base do OTRS GenericInterface compartilhado por CMDB e OTRS.",
+    )
     username = forms.CharField(label="Usuário", max_length=255, required=False)
     password = forms.CharField(label="Senha", max_length=512, required=False, strip=False, widget=forms.PasswordInput(render_value=False))
-    timeout = forms.IntegerField(label="Timeout (segundos)", min_value=1, max_value=60, initial=15)
+    timeout = forms.IntegerField(label="Timeout (segundos)", min_value=1, max_value=60, initial=20)
     verify_tls = forms.BooleanField(label="Verificar certificado TLS", required=False, initial=True)
-    batch_size = forms.IntegerField(label="Itens por lote", min_value=1, max_value=100, initial=50)
+    batch_size = forms.IntegerField(label="Lote CMDB (itens)", min_value=1, max_value=100, initial=50)
+    otrs_batch_size = forms.IntegerField(label="Lote OTRS (tickets)", min_value=1, max_value=100, initial=50, required=False)
+    otrs_history_batch_size = forms.IntegerField(label="Lote histórico OTRS", min_value=1, max_value=50, initial=30, required=False)
 
     def clean_base_url(self):
         value = self.cleaned_data["base_url"].strip().rstrip("/")
@@ -35,53 +42,22 @@ class CMDBConfigurationForm(forms.Form):
             raise forms.ValidationError("Não inclua usuário ou senha na URL.")
         parsed = urlsplit(value)
         if parsed.scheme.casefold() != "https" or not parsed.hostname:
-            raise forms.ValidationError("A URL base da CMDB deve utilizar HTTPS.")
+            raise forms.ValidationError("A URL do Web Service ServiceUp deve utilizar HTTPS.")
         if parsed.query or parsed.fragment:
             raise forms.ValidationError("A URL base não pode conter parâmetros ou fragmento.")
         return value
 
+    def clean_otrs_batch_size(self):
+        value = self.cleaned_data.get("otrs_batch_size")
+        return 50 if value in (None, "") else value
 
-class OTRSConfigurationForm(forms.Form):
-    LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+    def clean_otrs_history_batch_size(self):
+        value = self.cleaned_data.get("otrs_history_batch_size")
+        return 30 if value in (None, "") else value
 
-    host = forms.CharField(label="Host / IP", max_length=255)
-    port = forms.IntegerField(label="Porta", min_value=1, max_value=65535, initial=3306)
-    database = forms.CharField(label="Banco", max_length=128, required=False)
-    username = forms.CharField(label="Usuário", max_length=255, required=False)
-    password = forms.CharField(label="Senha", max_length=512, required=False, strip=False, widget=forms.PasswordInput(render_value=False))
-    timeout = forms.IntegerField(label="Timeout (segundos)", min_value=1, max_value=60, initial=10)
-    use_tls = forms.BooleanField(label="Exigir TLS (obrigatório para host remoto)", required=False, initial=True)
-    ssl_ca = forms.CharField(label="Certificado CA TLS (opcional)", max_length=500, required=False)
-    allow_insecure_remote = forms.BooleanField(
-        label="Permitir conexão legada sem TLS",
-        required=False,
-        initial=False,
-        help_text="Compatibilidade temporária apenas para o host autorizado por ARION_OTRS_LEGACY_NO_TLS_HOST. O tráfego remoto não será criptografado.",
-    )
 
-    def clean_host(self):
-        return self.cleaned_data["host"].strip()
-
-    def clean_database(self):
-        return self.cleaned_data["database"].strip()
-
-    def clean_ssl_ca(self):
-        return (self.cleaned_data.get("ssl_ca") or "").strip()
-
-    def clean(self):
-        cleaned = super().clean()
-        host = (cleaned.get("host") or "").strip().casefold()
-        use_tls = bool(cleaned.get("use_tls"))
-        allow_insecure_remote = bool(cleaned.get("allow_insecure_remote"))
-        legacy_no_tls_host = str(getattr(settings, "OTRS_LEGACY_NO_TLS_HOST", "") or "").strip().casefold()
-        if host and host not in self.LOOPBACK_HOSTS:
-            if not use_tls and not allow_insecure_remote:
-                self.add_error("use_tls", "Host remoto do OTRS exige transporte TLS habilitado ou túnel local em 127.0.0.1.")
-            elif not use_tls and (not legacy_no_tls_host or host != legacy_no_tls_host):
-                self.add_error("allow_insecure_remote", "A conexão remota sem TLS só pode usar o host legado autorizado na configuração do servidor.")
-        if allow_insecure_remote and legacy_no_tls_host and host != legacy_no_tls_host:
-            self.add_error("allow_insecure_remote", "A exceção sem TLS não está autorizada para este host.")
-        return cleaned
+CMDBConfigurationForm = ServiceUpConfigurationForm
+OTRSConfigurationForm = ServiceUpConfigurationForm
 
 
 class BrevoConfigurationForm(forms.Form):
@@ -129,6 +105,9 @@ class BrevoConfigurationForm(forms.Form):
     def clean_sender_name(self):
         return " ".join(self.cleaned_data.get("sender_name", "").split())
 
+    def clean_smtp_login(self):
+        return str(self.cleaned_data.get("smtp_login") or "").strip()
+
     def clean(self):
         cleaned = super().clean()
         for field in ("sender_name", "sender_email", "quality_recipient", "routing_test_recipient", "quality_cc", "reply_to"):
@@ -147,15 +126,20 @@ class BrevoConfigurationForm(forms.Form):
             self.add_error("allow_real_sends", "Habilite a integração Brevo antes de autorizar envios reais.")
         if cleaned.get("allow_real_sends") and not cleaned.get("quality_recipient_validated"):
             self.add_error("quality_recipient_validated", "Valide o endereço de entrada da fila Qualidade antes de autorizar envios reais.")
-        if cleaned.get("send_method") == "smtp":
-            if not cleaned.get("smtp_login"):
+        send_method = cleaned.get("send_method") or "smtp"
+        if send_method == "smtp":
+            requires_smtp_login = bool(
+                cleaned.get("enabled")
+                or cleaned.get("smtp_key")
+                or self.initial.get("smtp_credential_configured")
+            )
+            if requires_smtp_login and not cleaned.get("smtp_login"):
                 self.add_error("smtp_login", "Informe o login SMTP.")
             if cleaned.get("enabled") and not (cleaned.get("smtp_key") or self.initial.get("smtp_credential_configured")):
                 self.add_error("smtp_key", "Cadastre uma chave SMTP antes de habilitar o método SMTP.")
-        elif cleaned.get("enabled") and not (cleaned.get("api_key") or self.initial.get("api_credential_configured")):
-            self.add_error("api_key", "Cadastre a API Key antes de habilitar o método API REST.")
-        if cleaned.get("smtp_login"):
-            cleaned["smtp_login"] = cleaned["smtp_login"].strip()
+        elif send_method == "api_rest":
+            if cleaned.get("enabled") and not (cleaned.get("api_key") or self.initial.get("api_credential_configured")):
+                self.add_error("api_key", "Cadastre a API Key antes de habilitar o método API REST.")
         return cleaned
 
 

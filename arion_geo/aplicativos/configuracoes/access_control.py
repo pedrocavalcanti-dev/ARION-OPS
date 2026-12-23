@@ -37,12 +37,26 @@ CANCELLATION_PERMISSIONS = tuple(code for code, _label in CANCELLATION_PERMISSIO
 from aplicativos.claro_pbroker.models import PERMISSIONS as CLARO_PBROKER_PERMISSION_CATALOG
 CLARO_PBROKER_PERMISSIONS = tuple(code for code, _label in CLARO_PBROKER_PERMISSION_CATALOG)
 
+CLARO_PBROKER_VIEW_PERMS = ("access_pbroker_panel", "view_pbroker_recs")
+CLARO_PBROKER_ANALYST_PERMS = (
+    "access_pbroker_panel",
+    "view_pbroker_recs",
+    "assign_pbroker_recs",
+    "collect_pbroker_recs",
+    "send_pbroker_email",
+    "link_pbroker_ticket",
+    "register_pbroker_claro",
+    "reprocess_pbroker_recs",
+    "operate_pbroker_recs",
+    "view_pbroker_audit",
+)
+
 ROLE_PERMISSIONS = {
 GROUP_SYSTEM_ADMIN: ALL_ACCESS_PERMISSIONS + REPORTS_PERMISSIONS + CLARO_PBROKER_PERMISSIONS + ("delete_qualityorder",),
-GROUP_EXECUTIVE: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_reports", "view_pbroker_recs"),
-GROUP_MANAGER: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "manage_operational_identity", "view_ari", "view_quality", "manage_quality_orders", "manage_quality_contacts", "view_reports", "edit_treatments", "override_treatments", "finalize_treatments", "export_treatments", "delete_penaltycompetence", "view_pbroker_recs", "operate_pbroker_recs", "discard_pbroker_recs", "manage_pbroker_config"),
-GROUP_ANALYST: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "view_ari", "view_quality", "view_pbroker_recs", "operate_pbroker_recs"),
-GROUP_AUDITOR: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_audit_log", "view_pbroker_recs"),
+GROUP_EXECUTIVE: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_reports") + CLARO_PBROKER_VIEW_PERMS,
+GROUP_MANAGER: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "manage_operational_identity", "view_ari", "view_quality", "manage_quality_orders", "manage_quality_contacts", "view_reports", "edit_treatments", "override_treatments", "finalize_treatments", "export_treatments", "delete_penaltycompetence") + CLARO_PBROKER_PERMISSIONS,
+GROUP_ANALYST: ("view_dashboard", "view_cockpit", "save_analytics_views", "view_map", "view_rankings", "view_base", "view_operational_tickets", "manage_operational_tickets", "view_ari", "view_quality") + CLARO_PBROKER_ANALYST_PERMS,
+GROUP_AUDITOR: ("view_dashboard", "view_cockpit", "view_map", "view_rankings", "view_base", "view_operational_tickets", "view_ari", "view_quality", "view_audit_log") + CLARO_PBROKER_VIEW_PERMS + ("view_pbroker_audit",),
 }
 
 PERMISSION_LABELS = {
@@ -131,6 +145,15 @@ def bootstrap_access(*, using="default"):
             group.permissions.add(*(available[codename] for codename in codenames if codename in available))
         elif name == GROUP_SYSTEM_ADMIN:
             group.permissions.add(*(available[codename] for codename in codenames if codename in available))
+        else:
+            # Synchronize additive Claro PBroker granular permissions without removing manual grants.
+            pbroker_grants = [
+                available[codename]
+                for codename in codenames
+                if codename in CLARO_PBROKER_PERMISSIONS and codename in available
+            ]
+            if pbroker_grants and not group.permissions.filter(codename="access_pbroker_panel").exists():
+                group.permissions.add(*pbroker_grants)
         default_mode = GroupDataScope.Mode.ALL if name == GROUP_SYSTEM_ADMIN else GroupDataScope.Mode.CUSTOM
         GroupDataScope.objects.using(using).get_or_create(group=group, defaults={"mode": default_mode})
 def is_system_admin(user):

@@ -21,6 +21,7 @@ class Command(BaseCommand):
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--fast", action="store_true", help="Sincroniza somente tickets alterados desde o cursor, com janela de 2 minutos.")
         mode.add_argument("--full", action="store_true", help="Reconcilia as filas selecionadas por completo (padrão).")
+        parser.add_argument("--force-full-fetch", action="store_true", help="Força releitura completa de todos os tickets na API durante o FULL.")
         group = parser.add_mutually_exclusive_group()
         group.add_argument("--dry-run", action="store_true", dest="dry_run", help="Calcula as alterações sem gravar no espelho.")
         parser.add_argument("--scheduler-lease", action="store_true", help="Lease held by integration_worker.")
@@ -130,7 +131,7 @@ class Command(BaseCommand):
             self._record_setup_failure(state, integration, run, exc)
             AuditService.record(category="INTEGRATION", action="SYNC_FAILED", description="Sincronização OTRS falhou ao preparar a conexão", result="FAILURE", obj=run, module="Integrações", metadata={"source": "OTRS", "run_id": run.pk, "error_type": type(exc).__name__})
             raise CommandError(f"Não foi possível preparar o client OTRS ({type(exc).__name__}).") from None
-        if not client.database:
+        if hasattr(client, "list_databases") and not getattr(client, "database", None):
             try:
                 system = {"information_schema", "mysql", "performance_schema", "sys"}
                 applications = [name for name in client.list_databases() if name.casefold() not in system]
@@ -152,7 +153,15 @@ class Command(BaseCommand):
         service = OTRSSyncService(client, progress=self.stdout.write)
         try:
             with client.read_only_session():
-                result = service.run(queue_names=queue_names, apply=apply, changed_since=state.change_cursor if fast else None)
+                run_kwargs = {
+                    "queue_names": queue_names,
+                    "apply": apply,
+                    "changed_since": state.change_cursor if fast else None,
+                }
+                if hasattr(client, "ticket_search"):
+                    run_kwargs["last_full_success_at"] = state.last_full_success_at
+                    run_kwargs["force_full_fetch"] = bool(options.get("force_full_fetch"))
+                result = service.run(**run_kwargs)
             run.status = IntegrationRun.Status.SUCCESS
             run.records_found = result["tickets"]["found"] + result["relations"]["found"]
             run.records_processed = result["tickets"]["processed"] + result["relations"]["processed"]
@@ -245,7 +254,9 @@ class Command(BaseCommand):
         self.stdout.write(f"Cardinalidade: tickets com CI={relation_stats['tickets_with_ci']}; sem CI={relation_stats['tickets_without_ci']}; exatamente 1 CI={relation_stats['tickets_one_ci']}; múltiplos CIs={relation_stats['tickets_multiple_ci']}; ConfigItems únicos={relation_stats['unique_config_items']}; ConfigItems em múltiplos tickets={relation_stats['configitems_multiple_tickets']}.")
         self.stdout.write(f"CI-para-Link local: resolvidos={relation_stats['resolved_local_links']}; não resolvidos={relation_stats['unresolved_local_links']}.")
         self.stdout.write("Business status: " + "; ".join(f"{key}={value}" for key, value in result["business_status"].items()) + f"; total business-open={result['business_open']}.")
-        self.stdout.write(f"Performance: {result['performance']['duration_ms']} ms; SELECT={result['performance']['select_queries']}; tickets={result['performance']['ticket_query_rows']}; batches de relação={result['performance']['relation_batches']}.")
+        perf = result["performance"]
+        req_label = f"HTTP={perf['http_requests']}" if "http_requests" in perf else f"SELECT={perf['select_queries']}"
+        self.stdout.write(f"Performance: {perf['duration_ms']} ms; {req_label}; tickets={perf['ticket_query_rows']}; batches={perf['relation_batches']}.")
         self.stdout.write(f"Warnings de estado ({len(result['warnings'])}): " + (" | ".join(result["warnings"]) if result["warnings"] else "nenhum"))
         if apply:
             self._print_local_proof()

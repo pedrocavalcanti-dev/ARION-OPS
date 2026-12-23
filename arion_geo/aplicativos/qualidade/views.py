@@ -979,10 +979,11 @@ def quality_treatment_reconcile_send(request, codigo, treatment_id):
     if not ticket_number or len(ticket_number) > 80:
         messages.error(request, "Para confirmar entrega, informe o n?mero do ticket OTRS.")
         return redirect("qualidade:ordem_detail", codigo=order.code)
-    integration = Integration.objects.filter(key=Integration.Key.OTRS, enabled=True).first()
+    from aplicativos.integracoes.clients.factory import configured_otrs_client, otrs_configuration_notice
+    integration = Integration.objects.filter(key=Integration.Key.OTRS).first()
     try:
-        if integration is None:
-            raise ValueError("OTRS n?o configurado")
+        if otrs_configuration_notice(integration):
+            raise ValueError("ServiceUp / OTRS não configurado")
         client = configured_otrs_client(integration)
         rows = client.find_quality_ticket_article_by_qid(ticket_number, treatment.correlation_id, limit=20)
     except Exception as exc:

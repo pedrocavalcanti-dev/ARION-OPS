@@ -85,6 +85,13 @@ def effective_claro_pbroker_config(integration: Integration | None = None) -> di
     return merged
 
 
+def is_real_collection_allowed(integration: Integration | None = None) -> bool:
+    """Allow read-only Portal Claro login & REC collection when enabled outside simulation."""
+    target = integration or get_claro_pbroker_integration()
+    cfg = effective_claro_pbroker_config(target)
+    return bool(target.enabled and not cfg["simulation_mode"] and target.credentials_configured)
+
+
 def is_real_external_allowed(integration: Integration | None = None) -> bool:
     target = integration or get_claro_pbroker_integration()
     cfg = effective_claro_pbroker_config(target)
@@ -118,6 +125,7 @@ def build_claro_portal_client(
         timeout_seconds=cfg["timeout_seconds"],
         max_retries=min(cfg["max_retries"], 3),
         allow_real_external=is_real_external_allowed(target),
+        allow_real_read=is_real_collection_allowed(target),
     )
 
 
@@ -131,5 +139,5 @@ def get_custom_smtp_password() -> str:
 
 def claro_pbroker_env_notice() -> str:
     if not getattr(settings, "ARION_PRODUCTION", False):
-        return "Ambiente DEV: chamadas externas reais permanecem isoladas e desabilitadas por padrão."
+        return "Ambiente DEV: modo manual e aprovações individuais preservados; envios reais e registros externos exigem autorização explícita."
     return ""

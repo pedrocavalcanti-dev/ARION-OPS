@@ -212,3 +212,17 @@ class ClaroPBrokerDiscardForm(forms.Form):
         max_length=500,
         widget=forms.Textarea(attrs={"rows": 2, "placeholder": "Explique o motivo do cancelamento ou descarte auditado."}),
     )
+
+
+class ClaroPBrokerResendEmailForm(forms.Form):
+    justification = forms.CharField(
+        label="Justificativa obrigatória do reenvio",
+        min_length=5,
+        max_length=500,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 2,
+                "placeholder": "Informe o motivo operacional auditado do reenvio (ex.: ausência confirmada no OTRS após janela).",
+            }
+        ),
+    )

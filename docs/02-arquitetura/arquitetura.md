@@ -36,8 +36,8 @@ D --> T[Template HTML ou resposta API]
 
 ```mermaid
 flowchart LR
-O[OTRS MySQL read-only] --> W[Integration Worker]
-C[CMDB ServiceUp Search/Get] --> W
+O[ServiceUp OTRS GenericInterface HTTPS] --> W[Integration Worker]
+C[ServiceUp CMDB GenericInterface HTTPS] --> W
 W --> D[Banco local ARION]
 ```
 
@@ -182,7 +182,7 @@ RBAC define o que o usuário pode executar; Data Scope limita quais registros po
 ## Camadas da aplicação
 
 - **Models e migrations:** schema local, constraints, índices e evolução controlada do banco.
-- **Clients:** transporte e leitura segura da origem (OTRS MySQL read-only e CMDB GenericInterface Search/Get).
+- **Clients:** transporte e leitura segura da origem (cliente unificado HTTPS `ServiceUpClient` para CMDB e OTRS GenericInterface, sem acesso SQL remoto).
 - **Services:** sincronização, identidade de negócio, Data Scope, analytics, reincidência, auditoria e acompanhamento local.
 - **Views e APIs:** autenticação, verificação de permissões, validação de parâmetros e entrega HTML/JSON/exportação.
 - **Forms:** validação de entrada no servidor.

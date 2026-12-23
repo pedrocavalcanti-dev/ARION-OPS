@@ -63,8 +63,12 @@ def canonical_name_for_project_code(project_code: str) -> str:
     return display or "Diversos"
 
 
+DEFAULT_PBROKER_RECIPIENT = "atendimento@grupoarion.com.br"
+DEFAULT_PBROKER_CC = "nocatacado@grupoarion.com.br"
+
+
 def ensure_default_aliases_and_email_configs():
-    """Idempotently seed standard Claro client aliases and empty project email slots."""
+    """Idempotently seed standard Claro client aliases and default operational email routing."""
     for client_key, code, canonical, requires_conf in DEFAULT_CLIENT_ALIASES:
         ClaroPBrokerProjectAlias.objects.get_or_create(
             client_normalized=client_key,
@@ -80,10 +84,10 @@ def ensure_default_aliases_and_email_configs():
             project_code=code,
             defaults={
                 "canonical_project": canonical,
-                "recipients": "",
-                "cc": "",
+                "recipients": DEFAULT_PBROKER_RECIPIENT,
+                "cc": DEFAULT_PBROKER_CC,
                 "active": True,
-                "auto_send_enabled": code != ClaroPBrokerProject.DIVERSOS,
+                "auto_send_enabled": True,
             },
         )
 

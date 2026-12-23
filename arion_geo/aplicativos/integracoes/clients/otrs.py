@@ -1,4 +1,9 @@
-"""Read-only metadata and sample client for a separately configured OTRS MySQL database."""
+"""DEPRECATED legacy read-only MySQL client for OTRS.
+
+Kept strictly for historical test compatibility and documented rollback
+reference. All runtime OTRS operations in ARION OPS now use the unified HTTPS
+GenericInterface ServiceUpClient (clients/serviceup.py).
+"""
 import logging
 import re
 from contextlib import contextmanager

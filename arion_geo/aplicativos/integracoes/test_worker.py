@@ -84,6 +84,34 @@ class WindowsSupervisorEnvironmentTests(TestCase):
                 with patch.object(RUN_PROCESS, "_read_process_record", side_effect=[supervisor, launcher, child]):
                     self.assertEqual(RUN_PROCESS._print_status("worker"), 2)
 
+    def test_web_health_sends_x_forwarded_proto_https_header(self):
+        captured = {}
+
+        class _FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self, _limit=4096):
+                return b'{"status":"ok"}'
+
+        class _FakeOpener:
+            def open(self, req, timeout=0):
+                captured["url"] = req.full_url
+                captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+                captured["timeout"] = timeout
+                return _FakeResponse()
+
+        with patch.object(RUN_PROCESS, "build_opener", return_value=_FakeOpener()):
+            ok = RUN_PROCESS._web_health()
+        self.assertTrue(ok)
+        self.assertTrue(captured["url"].endswith("/health/"))
+        self.assertEqual(captured["headers"].get("x-forwarded-proto"), "https")
+
 
 class IntegrationLeaseTests(TestCase):
     def test_active_lease_skips_and_expired_lease_can_be_reclaimed(self):
@@ -302,10 +330,18 @@ class IntegrationWorkerTests(TestCase):
         self.assertIsNotNone(state.last_error_at)
 
     def test_worker_schedules_quality_correlation_after_full_otrs_pass(self):
-        Integration.objects.filter(key=Integration.Key.OTRS).update(
-            config={"host": "127.0.0.1", "database": "otrs"},
-            username="reader", secret_ciphertext="test-only-ciphertext",
+        Integration.objects.update_or_create(
+            key=Integration.Key.CMDB,
+            defaults={
+                "name": "ServiceUp — CMDB e OTRS",
+                "kind": "API REST",
+                "enabled": True,
+                "config": {"base_url": "https://suporte.example/otrs/nph-genericinterface.pl/Webservice"},
+                "username": "reader",
+                "secret_ciphertext": "test-only-ciphertext",
+            },
         )
+        Integration.objects.filter(key=Integration.Key.OTRS).update(enabled=True)
         now = timezone.now()
         with patch.object(self.command, "_due") as run_job, patch.object(self.command, "_quality_tq_correlation") as correlate:
             self.command._schedule_once(now)

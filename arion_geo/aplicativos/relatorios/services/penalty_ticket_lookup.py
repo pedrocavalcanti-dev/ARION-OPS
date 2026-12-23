@@ -1,10 +1,10 @@
-"""Bounded, explicit, read-only lookup in the general OTRS database."""
+"""Bounded, explicit, read-only lookup in OTRS via the unified ServiceUp API."""
 
 from contextlib import nullcontext
 
 from aplicativos.integracoes.models import Integration
 from aplicativos.integracoes.services.otrs_sync import OTRSSyncService
-from aplicativos.integracoes.clients.factory import configured_otrs_client
+from aplicativos.integracoes.clients.factory import configured_otrs_client, otrs_configuration_notice
 
 
 REMOTE_LOOKUP_ERROR = "Não foi possível consultar as evidências OTRS neste momento."
@@ -24,8 +24,8 @@ def _iso(value):
 
 
 def _integration_client():
-    integration = Integration.objects.filter(key=Integration.Key.OTRS, enabled=True).first()
-    if integration is None:
+    integration = Integration.objects.filter(key=Integration.Key.OTRS).first()
+    if otrs_configuration_notice(integration):
         raise RuntimeError(REMOTE_LOOKUP_ERROR)
     return configured_otrs_client(integration)
 
@@ -33,9 +33,9 @@ def _integration_client():
 def lookup_general_otrs(specs, *, client=None):
     """Search only candidate ticket numbers/prefixes and exact LP title tokens.
 
-    The configured OTRSReadOnlyClient opens one read-only session and accepts
-    only SELECT statements. The result is bounded and contains ticket metadata
-    needed by Claro Multas, never articles, bodies, credentials, or attachments.
+    Uses the unified read-only ServiceUp GenericInterface API client. The result
+    is bounded and contains ticket metadata needed by Claro Multas, never
+    articles, bodies, credentials, or attachments.
     """
     all_specs = [dict(item) for item in specs]
     specs_truncated = len(all_specs) > MAX_LOOKUP_SPECS
@@ -43,6 +43,13 @@ def lookup_general_otrs(specs, *, client=None):
     if not specs:
         return []
     client = client or _integration_client()
+    if hasattr(client, "lookup_general_tickets"):
+        rows, truncated = client.lookup_general_tickets(
+            all_specs,
+            max_candidates=MAX_REMOTE_CANDIDATES,
+            max_specs=MAX_LOOKUP_SPECS,
+        )
+        return LookupResults(rows, truncated=truncated or specs_truncated)
     session = getattr(client, "read_only_session", None)
     with session() if session else nullcontext(client):
         sync = OTRSSyncService(client)

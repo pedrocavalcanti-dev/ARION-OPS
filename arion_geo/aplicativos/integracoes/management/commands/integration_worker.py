@@ -8,7 +8,7 @@ from io import StringIO
 
 from django.core.management import BaseCommand, call_command, CommandError
 from django.conf import settings
-from django.db import OperationalError
+from django.db import InterfaceError, OperationalError, close_old_connections, connections
 from django.utils import timezone
 
 from aplicativos.integracoes.models import (
@@ -53,7 +53,13 @@ class Command(BaseCommand):
         try:
             cycles=0
             while True:
-                if not worker.heartbeat():
+                close_old_connections()
+                try:
+                    alive = worker.heartbeat()
+                except (OperationalError, InterfaceError):
+                    connections.close_all()
+                    alive = worker.heartbeat()
+                if not alive:
                     self.stderr.write(self.style.ERROR("Worker lease lost; stopping to avoid duplicate scheduling."))
                     break
                 if options.get("claro_pbroker_only"):
@@ -74,7 +80,15 @@ class Command(BaseCommand):
         finally:
             worker_stop.set()
             worker_heartbeat.join(timeout=2)
-            worker.release()
+            try:
+                close_old_connections()
+                worker.release()
+            except (OperationalError, InterfaceError):
+                try:
+                    connections.close_all()
+                    worker.release()
+                except Exception:
+                    pass
 
     def _geo_intelligence(self):
         from aplicativos.integracoes.services.geo_scheduler import scheduler_tick
@@ -98,16 +112,23 @@ class Command(BaseCommand):
             self.stderr.write(self.style.WARNING("[CLARO PBROKER] " + self._safe_error_summary(exc)))
 
     def _schedule_once(self, now):
+        from aplicativos.integracoes.clients.factory import (
+            otrs_configuration_notice,
+            serviceup_configuration_notice,
+        )
+
+        cmdb_integration = Integration.objects.filter(key=Integration.Key.CMDB).first()
         cmdb_state, _ = IntegrationSyncState.objects.get_or_create(key="cmdb")
         cmdb_run = IntegrationRun.objects.filter(
             operation=IntegrationRun.Operation.CMDB_SYNC,
         ).order_by("-started_at", "-pk").first()
-        if self._run_due(cmdb_run, cmdb_state.last_success_at, self.CMDB_CADENCE, now, retry_state=cmdb_state):
+        if not serviceup_configuration_notice(cmdb_integration) and self._run_due(
+            cmdb_run, cmdb_state.last_success_at, self.CMDB_CADENCE, now, retry_state=cmdb_state,
+        ):
             self._due("cmdb", now, self._cmdb)
 
         otrs_state, _ = IntegrationSyncState.objects.get_or_create(key="otrs")
         otrs_integration = Integration.objects.filter(key=Integration.Key.OTRS).first()
-        from aplicativos.integracoes.clients.factory import otrs_configuration_notice
 
         if otrs_configuration_notice(otrs_integration):
             return
@@ -355,11 +376,12 @@ class Command(BaseCommand):
     def _heartbeat(lease, stop):
         while not stop.wait(20):
             try:
+                close_old_connections()
                 if not lease.heartbeat():
                     return
-            except OperationalError:
-                # SQLite may briefly reject this write while a mirror transaction is committing.
-                # The lease expires only after 180 s; retry on the next heartbeat interval.
+            except (OperationalError, InterfaceError):
+                # Reconnect on transient MySQL gone-away / SQLite lock; lease lasts 180 s.
+                connections.close_all()
                 continue
 
     @classmethod

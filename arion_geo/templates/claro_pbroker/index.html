@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load static %}
+{% load static tz %}
 {% block title %}Claro PBroker · Painel Operacional · ARION OPS{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/claro_pbroker/pbroker.css' %}">{% endblock %}
 {% block extra_js %}<script src="{% arion_js 'js/claro_pbroker/panel.js' %}" defer></script>{% endblock %}
@@ -9,15 +9,15 @@
     <div>
       <p class="pbroker-eyebrow">OPERAÇÃO · INTEGRAÇÃO NATIVA</p>
       <h1>Claro PBroker</h1>
-      <p class="pbroker-subtitle">Gestão operacional de RECs do Portal Claro, envio de tratativas, correlação OTRS somente leitura e registro auditado.</p>
+      <p class="pbroker-subtitle">Gestão operacional de RECs do Portal Claro, envio de tratativas, correlação OTRS via ServiceUp API e registro auditado.</p>
     </div>
     <div class="pbroker-header-actions">
       <button class="pbroker-btn" type="button" data-pbroker-poll-toggle aria-pressed="true">Auto-atualização: ativa</button>
       {% if can_view_integrations %}
       <a class="pbroker-btn" href="{% url 'configuracoes:integracoes:claro-pbroker' %}">Configuração e diagnóstico</a>
       {% endif %}
-      {% if can_run_integrations %}
-      <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}" style="margin:0;">{% csrf_token %}
+      {% if can_collect %}
+      <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}" class="pbroker-inline-form">{% csrf_token %}
         <input type="hidden" name="job_type" value="COLLECT">
         <button class="pbroker-btn pbroker-btn--primary" type="submit"{% if cfg.paused %} disabled{% endif %}>Solicitar coleta</button>
       </form>
@@ -27,26 +27,40 @@
 
   <div class="pbroker-status-strip" role="status">
     <div class="pbroker-status-strip-items">
-      <span>Modo: <strong>{% if cfg.simulation_mode %}Simulação{% else %}Real{% endif %} · {{ cfg.operation_mode|capfirst }}</strong></span>
+      <span class="pbroker-mode-badge pbroker-mode-badge--{% if cfg.simulation_mode %}sim{% else %}real{% endif %}">
+        <i></i>{% if cfg.simulation_mode %}Modo Simulação{% else %}Coleta Real{% endif %} · {{ cfg.operation_mode|capfirst }}
+      </span>
       <span>Integração: <strong>{% if cfg.paused %}Pausada{% elif integration.enabled %}Habilitada{% else %}Desabilitada{% endif %}</strong></span>
       <span>Worker: <strong>{% if worker.worker_alive %}Ativo{% else %}Sem atividade{% endif %}</strong></span>
       <span>Última coleta: <strong>{% if sync_state and sync_state.last_success_at %}{{ sync_state.last_success_at|date:"d/m/Y H:i" }}{% else %}Sem coleta{% endif %}</strong></span>
+      {% if simulated_count and filters.origin == "real" %}
+      <span class="pbroker-muted">{{ simulated_count }} registro(s) de simulação isolado(s) (<a class="pbroker-link" href="?origin=simulated">ver simulações</a>)</span>
+      {% endif %}
     </div>
     <span class="pbroker-muted" data-pbroker-poll-stamp>Atualização controlada (30s)</span>
   </div>
 
   <div class="pbroker-kpis" aria-label="Indicadores Claro PBroker">
-    <div class="pbroker-kpi"><span>Total no escopo</span><strong data-pbroker-kpi="total">{{ kpis.total|default:0 }}</strong></div>
-    <div class="pbroker-kpi"><span>Aguardando envio / confirmação</span><strong data-pbroker-kpi="awaiting_action">{{ kpis.awaiting_action|default:0 }}</strong></div>
-    <div class="pbroker-kpi"><span>Em fluxo OTRS / Claro</span><strong data-pbroker-kpi="in_progress">{{ kpis.in_progress|default:0 }}</strong></div>
+    <div class="pbroker-kpi"><span>Total operacional</span><strong data-pbroker-kpi="total">{{ kpis.total|default:0 }}</strong></div>
+    <div class="pbroker-kpi pbroker-kpi--waiting"><span>Aguardando ação</span><strong data-pbroker-kpi="awaiting_action">{{ kpis.awaiting_action|default:0 }}</strong></div>
+    <div class="pbroker-kpi pbroker-kpi--progress"><span>Em fluxo OTRS / Claro</span><strong data-pbroker-kpi="in_progress">{{ kpis.in_progress|default:0 }}</strong></div>
     <div class="pbroker-kpi pbroker-kpi--success"><span>Registradas</span><strong data-pbroker-kpi="registered">{{ kpis.registered|default:0 }}</strong></div>
+    <div class="pbroker-kpi pbroker-kpi--blocked"><span>Fora do padrão</span><strong data-pbroker-kpi="blocked">{{ kpis.blocked|default:0 }}</strong></div>
     <div class="pbroker-kpi pbroker-kpi--attention"><span>Falhas / Intervenção</span><strong data-pbroker-kpi="attention">{{ kpis.attention|default:0 }}</strong></div>
   </div>
 
-  <form class="pbroker-filters" method="get" action="{% url 'claro_pbroker:index' %}">
+  <form class="pbroker-filters pbroker-filters--with-origin" method="get" action="{% url 'claro_pbroker:index' %}">
     <div class="pbroker-field">
       <label for="pb-q">Pesquisa</label>
       <input id="pb-q" type="search" name="q" value="{{ filters.q }}" placeholder="REC, cliente, designação, BL, Ticket OTRS…">
+    </div>
+    <div class="pbroker-field">
+      <label for="pb-origin">Origem</label>
+      <select id="pb-origin" name="origin">
+        <option value="real"{% if filters.origin == "real" %} selected{% endif %}>Reais (operacional)</option>
+        <option value="simulated"{% if filters.origin == "simulated" %} selected{% endif %}>Simulados ({{ simulated_count|default:0 }})</option>
+        <option value="all"{% if filters.origin == "all" %} selected{% endif %}>Todos</option>
+      </select>
     </div>
     <div class="pbroker-field">
       <label for="pb-project">Projeto</label>
@@ -83,21 +97,21 @@
       <label for="pb-to">Até</label>
       <input id="pb-to" type="date" name="date_to" value="{{ filters.date_to }}">
     </div>
-    <div style="display:flex;gap:6px;">
+    <div class="pbroker-filter-actions">
       <button class="pbroker-btn pbroker-btn--primary" type="submit">Filtrar</button>
       <a class="pbroker-btn" href="{% url 'claro_pbroker:index' %}">Limpar</a>
     </div>
   </form>
 
   <form method="post" action="{% url 'claro_pbroker:batch-action' %}" data-pbroker-batch-form>{% csrf_token %}
-    {% if can_operate %}
+    {% if can_assign or can_send_email or can_reprocess %}
     <div class="pbroker-batch-bar">
       <span><strong data-pbroker-selected-count>0</strong> REC(s) selecionada(s)</span>
       <div class="pbroker-batch-controls">
-        <select name="batch_action" data-pbroker-batch-select aria-label="Ação em lote" style="min-height:34px;padding:4px 8px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--bg-primary);color:var(--text-primary);font:inherit;font-size:12px;">
-          <option value="assign_me">Assumir responsabilidade</option>
-          <option value="approve_send">Aprovar e enviar solicitação</option>
-          <option value="reprocess">Solicitar reprocessamento controlado</option>
+        <select name="batch_action" class="pbroker-select-inline" data-pbroker-batch-select aria-label="Ação em lote">
+          {% if can_assign %}<option value="assign_me">Assumir responsabilidade</option>{% endif %}
+          {% if can_send_email %}<option value="approve_send">Aprovar e enviar solicitação</option>{% endif %}
+          {% if can_reprocess %}<option value="reprocess">Solicitar reprocessamento controlado</option>{% endif %}
         </select>
         <button class="pbroker-btn" type="submit" data-pbroker-batch-submit disabled>Executar em lote</button>
       </div>
@@ -108,7 +122,7 @@
       <table class="pbroker-table">
         <thead>
           <tr>
-            {% if can_operate %}<th style="width:36px;"><input type="checkbox" data-pbroker-select-all aria-label="Selecionar todas as RECs visíveis"></th>{% endif %}
+            {% if can_operate %}<th class="pbroker-th-check"><input type="checkbox" data-pbroker-select-all aria-label="Selecionar todas as RECs visíveis"></th>{% endif %}
             <th>REC</th>
             <th>Projeto / Cliente</th>
             <th>Designação / BL</th>
@@ -122,11 +136,11 @@
         </thead>
         <tbody>
           {% for rec in page_obj %}
-          <tr>
+          <tr class="{% if rec.is_blocked_designation %}pbroker-row--blocked{% endif %}">
             {% if can_operate %}<td><input type="checkbox" name="rec_ids" value="{{ rec.rec_id }}" data-pbroker-row-check aria-label="Selecionar REC {{ rec.rec_id }}"></td>{% endif %}
             <td>
               <a class="pbroker-link pbroker-mono" href="{% url 'claro_pbroker:detail' rec.rec_id %}">{{ rec.rec_id }}</a>
-              {% if rec.is_simulated %}<div class="pbroker-muted" style="color:var(--warning);font-weight:600;">Simulação / Homologação</div>{% endif %}
+              {% if rec.is_simulated %}<div class="pbroker-tag pbroker-tag--sim">Simulação</div>{% endif %}
               {% if rec.is_historical_import %}<div class="pbroker-muted">Histórico legado</div>{% endif %}
             </td>
             <td>
@@ -139,20 +153,37 @@
             </td>
             <td>
               <span class="pbroker-state pbroker-state--{{ rec.state }}"><i></i>{{ rec.get_state_display }}</span>
-              {% if rec.last_error %}<div class="pbroker-muted" title="{{ rec.last_error }}">{{ rec.last_error|truncatechars:54 }}</div>{% endif %}
+              {% if rec.is_blocked_designation %}
+              <div class="pbroker-block-reason" title="{{ rec.eligibility_reason }}">{{ rec.eligibility_reason|truncatechars:64 }}</div>
+              {% elif rec.last_error %}
+              <div class="pbroker-muted" title="{{ rec.last_error }}">{{ rec.last_error|truncatechars:58 }}</div>
+              {% endif %}
             </td>
             <td class="pbroker-mono">
               {{ rec.otrs_ticket_number|default:"—" }}
               {% if rec.otrs_candidates|length > 1 %}<div class="pbroker-muted">{{ rec.otrs_candidates|length }} candidatos</div>{% endif %}
             </td>
-            <td class="pbroker-mono">{{ rec.operator_ticket_external|default:"—" }}</td>
-            <td>{% if rec.owner %}{{ rec.owner.get_full_name|default:rec.owner.get_username }}{% else %}<span class="pbroker-muted">Sem responsável</span>{% endif %}</td>
-            <td>{{ rec.collected_at|date:"d/m/Y H:i" }}</td>
-            <td><a class="pbroker-link" href="{% url 'claro_pbroker:detail' rec.rec_id %}">Detalhar →</a></td>
+            <td class="pbroker-mono">
+              {{ rec.operator_ticket_external|default:"—" }}
+              {% if rec.registration_origin_label %}
+              <div class="{% if rec.registration_origin_kind == 'divergence' %}pbroker-block-reason{% else %}pbroker-muted{% endif %}">{{ rec.registration_origin_label }}</div>
+              {% endif %}
+            </td>
+            <td>
+              {% if rec.owner %}
+              <span class="pbroker-owner-human">{{ rec.owner.get_full_name|default:rec.owner.get_username }}</span>
+              {% elif rec.is_automated_responsible %}
+              <span class="pbroker-owner-auto"><strong>ARION OPS — Automação</strong></span>
+              {% else %}
+              <span class="pbroker-muted">Sem responsável</span>
+              {% endif %}
+            </td>
+            <td class="pbroker-nowrap">{% timezone "America/Sao_Paulo" %}{{ rec.collected_at|date:"d/m/Y H:i" }}{% endtimezone %}</td>
+            <td class="pbroker-nowrap"><a class="pbroker-link" href="{% url 'claro_pbroker:detail' rec.rec_id %}">Detalhar →</a></td>
           </tr>
           {% empty %}
           <tr>
-            <td colspan="{% if can_operate %}10{% else %}9{% endif %}" style="text-align:center;padding:30px;color:var(--text-muted);">
+            <td colspan="{% if can_operate %}10{% else %}9{% endif %}" class="pbroker-empty-cell">
               Nenhuma REC encontrada para os filtros e escopo atuais.
             </td>
           </tr>
@@ -165,12 +196,12 @@
   {% if page_obj.paginator.num_pages > 1 %}
   <nav class="pbroker-pagination" aria-label="Paginação">
     <span>Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }} · {{ page_obj.paginator.count }} registro(s)</span>
-    <div style="display:flex;gap:8px;">
+    <div class="pbroker-filter-actions">
       {% if page_obj.has_previous %}
-      <a class="pbroker-btn" href="?page={{ page_obj.previous_page_number }}&q={{ filters.q|urlencode }}&project={{ filters.project|urlencode }}&client={{ filters.client|urlencode }}&state={{ filters.state|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Anterior</a>
+      <a class="pbroker-btn" href="?page={{ page_obj.previous_page_number }}&origin={{ filters.origin|urlencode }}&q={{ filters.q|urlencode }}&project={{ filters.project|urlencode }}&client={{ filters.client|urlencode }}&state={{ filters.state|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Anterior</a>
       {% endif %}
       {% if page_obj.has_next %}
-      <a class="pbroker-btn" href="?page={{ page_obj.next_page_number }}&q={{ filters.q|urlencode }}&project={{ filters.project|urlencode }}&client={{ filters.client|urlencode }}&state={{ filters.state|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Próxima</a>
+      <a class="pbroker-btn" href="?page={{ page_obj.next_page_number }}&origin={{ filters.origin|urlencode }}&q={{ filters.q|urlencode }}&project={{ filters.project|urlencode }}&client={{ filters.client|urlencode }}&state={{ filters.state|urlencode }}&date_from={{ filters.date_from|urlencode }}&date_to={{ filters.date_to|urlencode }}">Próxima</a>
       {% endif %}
     </div>
   </nav>

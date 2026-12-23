@@ -2,7 +2,8 @@
 {% load static %}
 {% block title %}Claro PBroker · Integrações · ARION OPS{% endblock %}
 {% block integration_title %}Claro PBroker{% endblock %}
-{% block integration_description %}Portal externo · automação de coleta de RECs, solicitação de tratativa, localização OTRS RO e registro controlado.{% endblock %}
+{% block integration_description %}Portal externo · coleta de RECs, solicitação de tratativa via Brevo SMTP, correlação OTRS via ServiceUp API e registro controlado.{% endblock %}
+{% block extra_js %}{{ block.super }}<script src="{% arion_js 'js/claro_pbroker/config.js' %}" defer></script>{% endblock %}
 {% block integration_content %}
 <div class="integration-detail-top">
   <a class="integration-back" href="{% url 'configuracoes:integrations' %}">← Todas as integrações</a>
@@ -20,94 +21,220 @@
 </nav>
 
 {% if active_tab == "configuration" and can_manage %}
-<section class="settings-section integration-section">
-  <div class="settings-section-heading">
-    <div>
-      <h2>Configuração Claro PBroker</h2>
-      <p>Credenciais protegidas via cofre do sistema operacional. Operações externas reais exigem autorização explícita.</p>
+<div class="pbroker-config-layout">
+  <form class="pbroker-config-form" method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-save' %}" data-pbroker-config-form novalidate>{% csrf_token %}
+    {% if form_error_summary %}
+    <div class="integration-form-errors" role="alert" data-pbroker-error-summary>
+      <strong>Não foi possível salvar a configuração do Claro PBroker:</strong>
+      <ul>{% for item in form_error_summary %}<li><strong>{{ item.label }}:</strong> {{ item.message }}</li>{% endfor %}</ul>
     </div>
-  </div>
-  <form class="integration-form" method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-save' %}">{% csrf_token %}
-    {% if form.non_field_errors %}<div class="form-errors">{{ form.non_field_errors }}</div>{% endif %}
-    {% for field in form %}
-      {% if field.name != "password" %}
-      <div class="integration-field">
-        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
-        <div class="integration-control{% if field.field.widget.input_type == 'checkbox' %} integration-control--checkbox{% endif %}">
-          {{ field }}
-          {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
-          {{ field.errors }}
+    {% endif %}
+
+    <div class="pbroker-config-grid">
+      <section class="integration-overview-panel pbroker-config-card">
+        <div class="brevo-section-heading">
+          <div>
+            <p class="integration-eyebrow">AUTENTICAÇÃO</p>
+            <h2>Conexão Portal Claro</h2>
+          </div>
+        </div>
+        <div class="pbroker-fields-stack">
+          {% for field in form %}{% if field.name == "portal_url" or field.name == "login_url" or field.name == "api_base_url" or field.name == "username" %}
+          <div class="integration-field integration-field--stacked">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <div class="integration-control">
+              {{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+            </div>
+          </div>
+          {% endif %}{% endfor %}
+          <div class="integration-field integration-field--stacked">
+            <label for="{{ form.password.id_for_label }}">Senha do Portal Claro</label>
+            <div class="integration-control">
+              {% if integration.credentials_configured %}
+              <p class="brevo-credential-state brevo-credential-state--configured">Credencial do Portal Claro protegida no servidor (valor oculto).</p>
+              <details class="integration-credential-editor"{% if form.password.errors %} open{% endif %}>
+                <summary>Alterar senha protegida</summary>
+                <div>{{ form.password }}<small>Vazio mantém a senha atual protegida. Segredos nunca são exibidos.</small></div>
+              </details>
+              {% else %}
+              {{ form.password }}<small>A senha será criptografada antes de persistir e nunca será exibida novamente.</small>
+              {% endif %}
+              {{ form.password.errors }}
+            </div>
+          </div>
+        </div>
+        {% if integration.credentials_configured or integration.username %}
+        <div class="integration-credential-actions">
+          <span>Conta configurada: <strong>{{ integration.username|default:"—" }}</strong></span>
+          <button class="integration-button integration-button--danger" type="button" data-dialog-open="pbroker-remove-creds">Remover credenciais</button>
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="integration-overview-panel pbroker-config-card">
+        <div class="brevo-section-heading">
+          <div>
+            <p class="integration-eyebrow">EXECUÇÃO</p>
+            <h2>Configuração operacional</h2>
+          </div>
+        </div>
+        <div class="pbroker-fields-grid-2">
+          {% for field in form %}{% if field.name == "operation_mode" or field.name == "collect_interval_seconds" or field.name == "timeout_seconds" or field.name == "max_retries" or field.name == "backoff_base_minutes" or field.name == "max_concurrency" or field.name == "otrs_window_minutes" %}
+          <div class="integration-field integration-field--stacked{% if field.name == 'operation_mode' %} pbroker-field--full{% endif %}">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <div class="integration-control">
+              {{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+            </div>
+          </div>
+          {% endif %}{% endfor %}
+        </div>
+        {% for field in form %}{% if field.name == "require_confirmation_diversos" %}
+        <div class="brevo-toggle-item">
+          <div class="brevo-toggle-row">
+            <div><label for="{{ field.id_for_label }}">{{ field.label }}</label><small>Clientes não mapeados entram em confirmação humana antes do disparo.</small></div>
+            {{ field }}
+          </div>
+          {% if field.errors %}<div class="brevo-toggle-errors">{{ field.errors }}</div>{% endif %}
+        </div>
+        {% endif %}{% endfor %}
+      </section>
+    </div>
+
+    <section class="integration-overview-panel pbroker-config-card">
+      <div class="brevo-section-heading">
+        <div>
+          <p class="integration-eyebrow">ENVIO DE TRATATIVAS</p>
+          <h2>Transporte de e-mail</h2>
         </div>
       </div>
-      {% endif %}
-    {% endfor %}
-    <div class="integration-field integration-credential-field">
-      <label for="{{ form.password.id_for_label }}">Senha do Portal Claro</label>
-      <div class="integration-control">
-        {% if integration.credentials_configured %}
-        <details class="integration-credential-editor"{% if form.password.errors %} open{% endif %}>
-          <summary>Alterar credenciais protegidas</summary>
-          <div>{{ form.password }}<small>Vazio mantém a senha atual protegida. Segredos nunca são exibidos.</small></div>
-        </details>
-        {% else %}
-        {{ form.password }}<small>A senha será criptografada antes de persistir e nunca será exibida novamente.</small>
-        {% endif %}
-        {{ form.password.errors }}
+      <div class="pbroker-fields-grid-3">
+        {% for field in form %}{% if field.name == "email_provider" or field.name == "email_from" or field.name == "email_sender_hint" %}
+        <div class="integration-field integration-field--stacked">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+          <div class="integration-control">
+            {{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+          </div>
+        </div>
+        {% endif %}{% endfor %}
       </div>
-    </div>
-    <div class="integration-warning-box">
-      <strong>SMTP dedicado:</strong> se utilizar SMTP dedicado, defina a senha apenas na variável de ambiente <code>CLARO_PBROKER_SMTP_PASSWORD</code> (status atual: {% if smtp_password_configured %}Configurado{% else %}Não configurado{% endif %}).
-    </div>
-    <div class="integration-form-actions"><button class="settings-button" type="submit">Salvar configuração</button></div>
+
+      <div class="pbroker-transport-box" data-pbroker-brevo-smtp {% if form.email_provider.value != 'brevo_smtp' %}hidden{% endif %}>
+        <p class="brevo-credential-state brevo-credential-state--{% if brevo_smtp_ready %}configured{% else %}missing{% endif %}">
+          {% if brevo_smtp_ready %}
+          <strong>Brevo SMTP pronto:</strong> reutiliza <code>{{ brevo_smtp_login }}</code> via <code>smtp-relay.brevo.com:587</code> (STARTTLS obrigatório){% if brevo_sender_email %} · remetente efetivo <code>ARION OPS - Claro PBroker &lt;{{ brevo_sender_email }}&gt;</code>{% endif %}.
+          {% else %}
+          <strong>Brevo SMTP pendente:</strong> configure login e chave SMTP na integração <a class="integration-link" href="{% url 'configuracoes:integracoes:brevo' %}">Brevo</a> antes de realizar envios reais.
+          {% endif %}
+        </p>
+      </div>
+
+      <div class="pbroker-transport-box" data-pbroker-simulated-email {% if form.email_provider.value != 'simulated' %}hidden{% endif %}>
+        <p class="brevo-credential-state">Modo de e-mail simulado ativo: nenhum e-mail real é transmitido pela rede.</p>
+      </div>
+
+      <div class="pbroker-transport-box pbroker-smtp-custom-box" data-pbroker-smtp-custom {% if form.email_provider.value != 'smtp_custom' %}hidden{% endif %}>
+        <p class="brevo-server-note">Parâmetros exclusivos do transporte SMTP dedicado</p>
+        <div class="pbroker-fields-grid-3">
+          {% for field in form %}{% if field.name == "smtp_host" or field.name == "smtp_port" or field.name == "smtp_username" %}
+          <div class="integration-field integration-field--stacked">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            <div class="integration-control">{{ field }}{{ field.errors }}</div>
+          </div>
+          {% endif %}{% endfor %}
+        </div>
+        {% for field in form %}{% if field.name == "smtp_use_tls" %}
+        <div class="brevo-toggle-item">
+          <div class="brevo-toggle-row">
+            <div><label for="{{ field.id_for_label }}">{{ field.label }}</label><small>STARTTLS recomendado na porta 587.</small></div>
+            {{ field }}
+          </div>
+          {% if field.errors %}<div class="brevo-toggle-errors">{{ field.errors }}</div>{% endif %}
+        </div>
+        {% endif %}{% endfor %}
+        <div class="integration-warning-box">
+          <strong>Senha SMTP dedicada:</strong> informe somente via variável de ambiente <code>CLARO_PBROKER_SMTP_PASSWORD</code> (status atual: {% if smtp_password_configured %}Configurada{% else %}Não configurada{% endif %}).
+        </div>
+      </div>
+    </section>
+
+    <section class="integration-overview-panel pbroker-config-card">
+      <div class="brevo-section-heading">
+        <div>
+          <p class="integration-eyebrow">GOVERNANÇA</p>
+          <h2>Autorizações e segurança</h2>
+        </div>
+      </div>
+      {% for field in form %}{% if field.name == "enabled" or field.name == "simulation_mode" or field.name == "allow_real_external" %}
+      <div class="brevo-toggle-item">
+        <div class="brevo-toggle-row">
+          <div><label for="{{ field.id_for_label }}">{{ field.label }}</label>{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</div>
+          {{ field }}
+        </div>
+        {% if field.errors %}<div class="brevo-toggle-errors">{{ field.errors }}</div>{% endif %}
+      </div>
+      {% endif %}{% endfor %}
+      <div class="integration-warning-box">
+        <strong>Separação segura:</strong> com <em>Modo de simulação</em> desligado e a integração habilitada, a <strong>coleta real somente leitura</strong> do Portal Claro já funciona. Envios reais de e-mail e registro de Ticket# na Claro exigem também a autorização explícita acima e permanecem sujeitos à aprovação individual enquanto o modo operacional estiver em <strong>Manual</strong>.
+      </div>
+      <div class="pbroker-config-actions">
+        <button class="settings-button" type="submit">Salvar configuração</button>
+      </div>
+    </section>
   </form>
 
-  {% if integration.credentials_configured or integration.username %}
-  <div class="integration-credential-actions">
-    <span>Credenciais do Portal Claro armazenadas de forma protegida.</span>
-    <button class="integration-button integration-button--danger" type="button" data-dialog-open="pbroker-remove-creds">Remover credenciais</button>
-  </div>
-  {% endif %}
-</section>
-
-<section class="settings-section integration-section">
-  <div class="settings-section-heading">
-    <div>
-      <h2>Destinatários de e-mail por projeto</h2>
-      <p>Caixas monitoradas pelo OTRS para abertura de chamado por projeto. Nenhum destinatário pessoal é usado como fallback.</p>
+  <section class="integration-overview-panel pbroker-config-card">
+    <div class="brevo-section-heading">
+      <div>
+        <p class="integration-eyebrow">ROTEAMENTO</p>
+        <h2>Destinatários por projeto</h2>
+      </div>
+      <p class="pbroker-section-caption">Personalize individualmente os endereços Para e Cc de cada projeto. Caixas operacionais abrem chamados reais no OTRS.</p>
     </div>
-  </div>
-  <div class="integration-table-wrap">
-    <table class="integration-table">
-      <thead>
-        <tr>
-          <th>Projeto</th>
-          <th>Destinatários (Para)</th>
-          <th>Cópia (CC)</th>
-          <th>Ativo</th>
-          <th>Auto-envio</th>
-          <th>Ação</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in email_configs %}
-        <tr>
-          <td><strong>{{ item.canonical_project }}</strong><br><small>{{ item.project_code }}</small></td>
-          <td colspan="5">
-            <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-recipient' %}" style="display:grid;grid-template-columns:1.5fr 1fr auto auto auto;gap:8px;align-items:center;">{% csrf_token %}
-              <input type="hidden" name="project_code" value="{{ item.project_code }}">
-              <input type="text" name="recipients" value="{{ item.recipients }}" placeholder="fila-projeto@empresa.com.br" aria-label="Destinatários {{ item.canonical_project }}">
-              <input type="text" name="cc" value="{{ item.cc }}" placeholder="CC opcional" aria-label="CC {{ item.canonical_project }}">
-              <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="active"{% if item.active %} checked{% endif %}> Ativo</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="auto_send_enabled"{% if item.auto_send_enabled %} checked{% endif %}> Auto</label>
-              <button class="integration-button" type="submit">Salvar</button>
-            </form>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
+
+    <div class="pbroker-recipients-grid" role="table" aria-label="Destinatários de e-mail por projeto">
+      <div class="pbroker-recipients-head" role="row">
+        <span role="columnheader">Projeto</span>
+        <span role="columnheader">Destinatários (Para)</span>
+        <span role="columnheader">Cópia (Cc)</span>
+        <span role="columnheader" class="pbroker-col-center">Ativo</span>
+        <span role="columnheader" class="pbroker-col-center">Auto-envio</span>
+        <span role="columnheader" class="pbroker-col-right">Ação</span>
+      </div>
+      {% for item in email_configs %}
+      <form class="pbroker-recipient-row" method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-recipient' %}" role="row">{% csrf_token %}
+        <input type="hidden" name="project_code" value="{{ item.project_code }}">
+        <div class="pbroker-recipient-project" role="cell">
+          <strong>{{ item.canonical_project }}</strong>
+          <small>{{ item.project_code }}</small>
+        </div>
+        <div class="pbroker-recipient-field" role="cell">
+          <label class="integration-sr-only" for="pb-to-{{ item.project_code }}">Destinatários {{ item.canonical_project }}</label>
+          <input id="pb-to-{{ item.project_code }}" class="pbroker-recipient-input" type="text" name="recipients" value="{{ item.recipients }}" placeholder="atendimento@grupoarion.com.br" autocomplete="off">
+        </div>
+        <div class="pbroker-recipient-field" role="cell">
+          <label class="integration-sr-only" for="pb-cc-{{ item.project_code }}">Cópia {{ item.canonical_project }}</label>
+          <input id="pb-cc-{{ item.project_code }}" class="pbroker-recipient-input" type="text" name="cc" value="{{ item.cc }}" placeholder="nocatacado@grupoarion.com.br" autocomplete="off">
+        </div>
+        <div class="pbroker-recipient-check" role="cell">
+          <label class="pbroker-check-label">
+            <input type="checkbox" name="active"{% if item.active %} checked{% endif %} aria-label="Ativo {{ item.canonical_project }}">
+            <span>Ativo</span>
+          </label>
+        </div>
+        <div class="pbroker-recipient-check" role="cell">
+          <label class="pbroker-check-label">
+            <input type="checkbox" name="auto_send_enabled"{% if item.auto_send_enabled %} checked{% endif %} aria-label="Auto-envio {{ item.canonical_project }}">
+            <span>Auto</span>
+          </label>
+        </div>
+        <div class="pbroker-recipient-action" role="cell">
+          <button class="integration-button" type="submit">Salvar</button>
+        </div>
+      </form>
+      {% endfor %}
+    </div>
+  </section>
+</div>
 
 {% elif active_tab == "diagnostics" %}
 <section class="settings-section integration-section">
@@ -150,7 +277,7 @@
     </div>
   </div>
   <div class="integration-actions">
-    {% if can_view_recs %}<a class="settings-button" href="{% url 'claro_pbroker:index' %}">Abrir painel operacional das RECs</a>{% endif %}
+    {% if can_view_recs %}<a class="settings-button" href="{% url 'claro_pbroker:index' %}">Abrir painel operacional</a>{% endif %}
     {% if can_run %}
     <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
       <input type="hidden" name="job_type" value="COLLECT">
@@ -255,8 +382,9 @@
     <div><dt>Estado operacional</dt><dd>{{ pbroker.op_state_label }}</dd></div>
     <div><dt>Disponibilidade</dt><dd>{{ pbroker.availability_label }}</dd></div>
     <div><dt>Modo</dt><dd>{{ cfg.operation_mode|capfirst }} · {% if cfg.simulation_mode %}Simulação{% else %}Real{% endif %}</dd></div>
+    <div><dt>Transporte de e-mail</dt><dd>{% if cfg.email_provider == 'brevo_smtp' %}Brevo SMTP{% elif cfg.email_provider == 'smtp_custom' %}SMTP dedicado{% else %}Simulado{% endif %}</dd></div>
     <div><dt>Intervalo / Janela OTRS</dt><dd>{{ cfg.collect_interval_seconds }}s · {{ cfg.otrs_window_minutes }} min</dd></div>
-    <div><dt>RECs coletadas (escopo)</dt><dd>{{ pbroker.total_recs }}</dd></div>
+    <div><dt>RECs operacionais (escopo)</dt><dd>{{ pbroker.total_recs }}{% if pbroker.simulated_recs %} <small>({{ pbroker.simulated_recs }} simulada(s) isolada(s))</small>{% endif %}</dd></div>
     <div><dt>Aguardando / Pendências</dt><dd>{{ pbroker.pending_recs }} aguardando · {{ pbroker.failure_recs }} falhas</dd></div>
     <div><dt>Worker</dt><dd>{% if pbroker.worker.worker_alive %}Ativo{% else %}Sem atividade{% endif %}</dd></div>
     <div><dt>Último teste</dt><dd>{% if integration.last_test_at %}{{ integration.last_test_at|date:"d/m/Y H:i:s" }}{% if integration.last_latency_ms != None %} · {{ integration.last_latency_ms }} ms{% endif %}{% else %}Ainda não testada{% endif %}</dd></div>

@@ -35,19 +35,23 @@ class Command(BaseCommand):
         try:
             client = configured_otrs_client(integration)
             service = OTRSSyncService(client)
-            service._discover()
-            queue_id, queue_name = service._queue(TRIAGE_QUEUE_NAME)
-            progress = OTRSQueueBackfill.objects.filter(queue_external_id=queue_id).first()
-            cursor = 0 if options["restart"] or not progress else progress.last_ticket_id
-            found, complete = 0, False
-            for _ in range(options["max_batches"]):
-                with client.read_only_snapshot():
-                    # Keyset pagination over official IDs; no status restriction.
-                    rows = client.execute_select(
-                        "SELECT id FROM (SELECT ticket_id AS id FROM ticket_history WHERE queue_id=%s AND ticket_id>%s "
-                        "UNION SELECT id FROM ticket WHERE queue_id=%s AND id>%s) candidates "
-                        "ORDER BY id LIMIT %s", (queue_id, cursor, queue_id, cursor, options["batch_size"]))
-                    ids = [int(row["id"]) for row in rows]
+            if hasattr(client, "ticket_search") and hasattr(client, "ticket_get"):
+                from aplicativos.integracoes.otrs_queues import KNOWN_QUEUE_IDS
+
+                queue_id = KNOWN_QUEUE_IDS[TRIAGE_QUEUE_NAME]
+                queue_name = TRIAGE_QUEUE_NAME
+                progress = OTRSQueueBackfill.objects.filter(queue_external_id=queue_id).first()
+                cursor = 0 if options["restart"] or not progress else progress.last_ticket_id
+                all_triage_ids = sorted(client.ticket_search({
+                    "Queues": [TRIAGE_QUEUE_NAME],
+                    "ArchiveFlags": ["y", "n"],
+                    "Limit": 50000,
+                }))
+                pending_ids = [tid for tid in all_triage_ids if tid > cursor]
+                found, complete = 0, False
+                for _ in range(options["max_batches"]):
+                    ids = pending_ids[:options["batch_size"]]
+                    pending_ids = pending_ids[options["batch_size"]:]
                     if not ids:
                         complete = True
                         break
@@ -58,8 +62,36 @@ class Command(BaseCommand):
                             progress, _ = OTRSQueueBackfill.objects.update_or_create(
                                 queue_external_id=queue_id,
                                 defaults={"queue_name": queue_name, "last_ticket_id": cursor, "completed_at": None})
-                found += len(ids)
-                self.stdout.write(f"Triagem: lote={len(ids)}; TicketID até {cursor}; acumulado={found}")
+                    found += len(ids)
+                    self.stdout.write(f"Triagem: lote={len(ids)}; TicketID até {cursor}; acumulado={found}")
+                if not pending_ids:
+                    complete = True
+            else:
+                service._discover()
+                queue_id, queue_name = service._queue(TRIAGE_QUEUE_NAME)
+                progress = OTRSQueueBackfill.objects.filter(queue_external_id=queue_id).first()
+                cursor = 0 if options["restart"] or not progress else progress.last_ticket_id
+                found, complete = 0, False
+                for _ in range(options["max_batches"]):
+                    with client.read_only_snapshot():
+                        # Keyset pagination over official IDs; no status restriction.
+                        rows = client.execute_select(
+                            "SELECT id FROM (SELECT ticket_id AS id FROM ticket_history WHERE queue_id=%s AND ticket_id>%s "
+                            "UNION SELECT id FROM ticket WHERE queue_id=%s AND id>%s) candidates "
+                            "ORDER BY id LIMIT %s", (queue_id, cursor, queue_id, cursor, options["batch_size"]))
+                        ids = [int(row["id"]) for row in rows]
+                        if not ids:
+                            complete = True
+                            break
+                        with transaction.atomic():
+                            service.run(queue_names=COCKPIT_QUEUE_NAMES, ticket_ids=ids, apply=options["apply"])
+                            cursor = max(ids)
+                            if options["apply"]:
+                                progress, _ = OTRSQueueBackfill.objects.update_or_create(
+                                    queue_external_id=queue_id,
+                                    defaults={"queue_name": queue_name, "last_ticket_id": cursor, "completed_at": None})
+                    found += len(ids)
+                    self.stdout.write(f"Triagem: lote={len(ids)}; TicketID até {cursor}; acumulado={found}")
             if options["apply"]:
                 OTRSQueueBackfill.objects.update_or_create(queue_external_id=queue_id,
                     defaults={"queue_name": queue_name, "last_ticket_id": cursor,

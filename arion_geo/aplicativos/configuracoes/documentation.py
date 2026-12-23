@@ -14,7 +14,9 @@ DOCUMENTS = {
     # title, description, category, Markdown path, explicit search terms
     "projeto": ("Projeto", "Objetivo, público e limites do ARION OPS", "Começar", "01-projeto/visao-geral.md", "produto NOC Atacado operação inteligência operacional"),
     "estado-atual": ("Estado Atual", "Matriz verificável de módulos, fontes e capacidades", "Começar", "01-projeto/estado-atual.md", "status feature matrix ativo backlog snapshot"),
-    "roadmap": ("Roadmap", "Entregas consolidadas e evolução futura", "Começar", "01-projeto/roadmap.md", "release 1.4.0 1.4.1 1.4.2 Cancelamentos Qualidade Cockpit Claro PBroker Brevo identidade ARION OPS"),
+    "roadmap": ("Roadmap", "Entregas consolidadas e evolução futura", "Começar", "01-projeto/roadmap.md", "release 1.4.0 1.4.1 1.4.2 1.4.3 Cancelamentos Qualidade Cockpit Claro PBroker ServiceUp Brevo identidade ARION OPS"),
+    "release-1-4-3": ("Versão 1.4.3 · Nota técnica", "ServiceUp unificado, Claro PBroker homologado e hardening de produção", "Começar", "08-releases/v1.4.3.md", "release 1.4.3 ServiceUp Claro PBroker Brevo HTTP 500 permissoes supervisor Windows migrations changelog"),
+    "release-1-4-3-implantacao": ("Versão 1.4.3 · Implantação Windows", "Procedimento PowerShell de atualização 1.4.2 → 1.4.3 e rollback", "Começar", "08-releases/v1.4.3-implantacao-windows.md", "deploy Windows Server MySQL 1.4.3 run_process w32tm Playwright collectstatic rollback"),
     "release-1-4-2": ("Versão 1.4.2 · Nota técnica", "Cockpit 2.0, Claro PBroker e consolidação operacional", "Começar", "08-releases/v1.4.2.md", "release 1.4.2 Cockpit 2.0 Claro PBroker backlog Cancelamentos Windows Linux migrations changelog"),
     "release-1-4-2-candidata": ("Versão 1.4.2 · Consolidação anterior", "Registro da consolidação anterior da linha 1.4.2", "Começar", "08-releases/v1.4.2-candidata.md", "candidata 1.4.2 Identidade Operacional Planta CMDB Qualidade"),
     "release-1-4-2-implantacao": ("Versão 1.4.2 · Implantação Windows", "Roteiro de implantação e recuperação Windows Server / MySQL", "Começar", "08-releases/v1.4.2-implantacao-windows.md", "deploy Windows Server MySQL 1.4.2 recuperacao e60a4fc collectstatic"),
