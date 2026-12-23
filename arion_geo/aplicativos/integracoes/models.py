@@ -69,6 +69,7 @@ class IntegrationRun(models.Model):
         CLARO_COLLECT = "CLARO_COLLECT", "Coleta Claro PBroker"
         CLARO_REGISTER = "CLARO_REGISTER", "Registro Claro PBroker"
         CLARO_CYCLE = "CLARO_CYCLE", "Ciclo Claro PBroker"
+        CLARO_CLOSED = "CLARO_CLOSED", "Monitoramento de encerradas Claro"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pendente"

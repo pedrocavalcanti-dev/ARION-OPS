@@ -23,6 +23,7 @@ PERMISSIONS = (
     ("discard_pbroker_recs", "Cancelar ou descartar RECs com justificativa auditada"),
     ("manage_pbroker_config", "Configurar destinatários, aliases e operação Claro PBroker"),
     ("view_pbroker_audit", "Consultar auditoria e histórico técnico Claro PBroker"),
+    ("view_pbroker_closed_monitor", "Visualizar monitoramento de RECs encerradas na Claro"),
 )
 
 
@@ -462,6 +463,7 @@ class ClaroPBrokerJobRequest(models.Model):
         FULL_CYCLE = "FULL_CYCLE", "Ciclo completo Claro PBroker"
         COLLECT = "COLLECT", "Coleta manual de RECs"
         REPROCESS_RECORD = "REPROCESS_RECORD", "Reprocessamento controlado de REC"
+        SYNC_CLOSED = "SYNC_CLOSED", "Sincronização de RECs encerradas na Claro"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pendente"
@@ -508,3 +510,169 @@ class ClaroPBrokerJobRequest(models.Model):
 
     def __str__(self):
         return f"{self.get_job_type_display()} · {self.get_status_display()}"
+
+
+class ClaroPBrokerClosedRecord(models.Model):
+    """Espelho local somente-leitura das RECs encerradas no Portal Claro PBroker.
+
+    Armazena exclusivamente dados operacionais necessários à correlação com o
+    OTRS e à exibição no módulo Chamados. Nunca persiste a senha de encerramento
+    fornecida pelo Portal Claro.
+    """
+
+    class CorrelationStatus(models.TextChoices):
+        OPEN_IN_OTRS = "OPEN_IN_OTRS", "Encerrada na Claro · OTRS aberto"
+        CLOSED_IN_OTRS = "CLOSED_IN_OTRS", "Encerrada na Claro e OTRS"
+        NO_OTRS_TICKET = "NO_OTRS_TICKET", "Sem chamado OTRS correspondente"
+        NEEDS_REVIEW = "NEEDS_REVIEW", "Divergência / revisão necessária"
+        REOPENED_IN_CLARO = "REOPENED_IN_CLARO", "Reaberta na Claro"
+
+    rec_id = models.CharField("REC (num_recup)", max_length=64, unique=True)
+    operator_ticket_number = models.CharField("Chamado operadora (OTRS)", max_length=80, blank=True, db_index=True)
+    client_raw = models.CharField("Cliente (origem Claro)", max_length=200, blank=True)
+    operator_name = models.CharField("Operadora", max_length=120, blank=True)
+    project_code = models.CharField(
+        "Projeto canônico",
+        max_length=24,
+        choices=ClaroPBrokerProject.choices,
+        default=ClaroPBrokerProject.DIVERSOS,
+        db_index=True,
+    )
+    canonical_project = models.CharField("Nome do projeto", max_length=120, blank=True)
+    claro_designation = models.CharField("Designação Claro", max_length=160, blank=True)
+    operator_designation = models.CharField("Designação operadora (BL)", max_length=160, blank=True, db_index=True)
+    acesso_lp_claro = models.CharField("Acesso LP Claro", max_length=120, blank=True)
+
+    portal_status = models.CharField("Status Claro", max_length=16, default="F", db_index=True)
+    ticket_reaberto = models.BooleanField("Ticket reaberto na Claro", default=False, db_index=True)
+    portal_opened_at = models.DateTimeField("Abertura na Claro (UTC)", null=True, blank=True)
+    portal_closed_at = models.DateTimeField("Encerramento na Claro (UTC)", null=True, blank=True, db_index=True)
+
+    fato = models.CharField("Fato", max_length=240, blank=True)
+    causa = models.CharField("Causa", max_length=240, blank=True)
+    acao = models.CharField("Ação", max_length=240, blank=True)
+
+    correlation_status = models.CharField(
+        "Estado da correlação",
+        max_length=32,
+        choices=CorrelationStatus.choices,
+        default=CorrelationStatus.NO_OTRS_TICKET,
+        db_index=True,
+    )
+    otrs_ticket_external_id = models.PositiveBigIntegerField("TicketID OTRS", null=True, blank=True, db_index=True)
+    otrs_ticket_number = models.CharField("Ticket# OTRS correlacionado", max_length=80, blank=True, db_index=True)
+    otrs_queue_name = models.CharField("Fila OTRS", max_length=200, blank=True)
+    otrs_business_status = models.CharField("Status operacional OTRS", max_length=24, blank=True)
+    correlation_note = models.CharField("Observação da correlação", max_length=240, blank=True)
+
+    closure_cycle = models.PositiveIntegerField("Ciclo de encerramento", default=1)
+    first_detected_at = models.DateTimeField("Primeira detecção", default=timezone.now)
+    pending_since = models.DateTimeField("Pendente no OTRS desde", null=True, blank=True)
+    resolved_at = models.DateTimeField("Pendência resolvida em", null=True, blank=True)
+    reopened_confirmed_at = models.DateTimeField("Reabertura confirmada em", null=True, blank=True)
+    last_synced_at = models.DateTimeField("Última sincronização", default=timezone.now, db_index=True)
+    history = models.JSONField("Histórico de alterações e reaberturas", default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-portal_closed_at", "-last_synced_at", "-pk")
+        indexes = [
+            models.Index(fields=("correlation_status", "portal_closed_at"), name="pbroker_closed_corr_at_idx"),
+            models.Index(fields=("otrs_ticket_external_id", "correlation_status"), name="pbroker_closed_otrs_corr_idx"),
+            models.Index(fields=("portal_status", "ticket_reaberto"), name="pbroker_closed_origin_idx"),
+        ]
+        verbose_name = "REC encerrada na Claro"
+        verbose_name_plural = "RECs encerradas na Claro"
+
+    def __str__(self):
+        return f"REC {self.rec_id} · {self.operator_ticket_number or 'sem OTRS'} · {self.correlation_status}"
+
+    @property
+    def is_confirmed_closed_in_claro(self) -> bool:
+        return str(self.portal_status or "").strip().upper() == "F" and not self.ticket_reaberto
+
+    @property
+    def closure_reason_summary(self) -> str:
+        parts = [p for p in (self.causa, self.fato, self.acao) if str(p or "").strip()]
+        if not parts:
+            return "Não informado pela Claro"
+        # Preserve concise single-line summary starting with Causa when available.
+        return " · ".join(dict.fromkeys(str(p).strip() for p in parts))[:240]
+
+
+class ClaroPBrokerClosedAlert(models.Model):
+    """Alerta operacional interno deduplicado para REC encerrada na Claro com OTRS aberto."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Ativo"
+        RESOLVED_OTRS_CLOSED = "RESOLVED_OTRS_CLOSED", "Resolvido (OTRS encerrado)"
+        RESOLVED_CLARO_REOPENED = "RESOLVED_CLARO_REOPENED", "Atualizado (REC reaberta na Claro)"
+
+    closed_record = models.ForeignKey(
+        ClaroPBrokerClosedRecord,
+        on_delete=models.CASCADE,
+        related_name="alerts",
+    )
+    closure_cycle = models.PositiveIntegerField("Ciclo de encerramento", default=1)
+    otrs_ticket_external_id = models.PositiveBigIntegerField("TicketID OTRS", db_index=True)
+    otrs_ticket_number = models.CharField("Ticket# OTRS", max_length=80, db_index=True)
+    title = models.CharField("Título", max_length=180)
+    message = models.CharField("Mensagem", max_length=400)
+    status = models.CharField(
+        "Status",
+        max_length=32,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("closed_record", "closure_cycle"),
+                name="uniq_pbroker_closed_alert_cycle",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=("status", "created_at"), name="pbroker_closed_alert_st_idx"),
+            models.Index(fields=("otrs_ticket_external_id", "status"), name="pbroker_closed_alert_tkt_idx"),
+        ]
+        verbose_name = "alerta operacional de encerramento Claro"
+        verbose_name_plural = "alertas operacionais de encerramento Claro"
+
+    def __str__(self):
+        return f"Alerta REC {self.closed_record.rec_id} · OTRS {self.otrs_ticket_number} ({self.status})"
+
+
+class ClaroPBrokerClosedAlertRead(models.Model):
+    """Registra leitura/ciência individual de um alerta sem remover a pendência da aba."""
+
+    alert = models.ForeignKey(
+        ClaroPBrokerClosedAlert,
+        on_delete=models.CASCADE,
+        related_name="reads",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="claro_pbroker_closed_alert_reads",
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("alert", "user"),
+                name="uniq_pbroker_closed_alert_read_user",
+            ),
+        ]
+        verbose_name = "leitura de alerta de encerramento Claro"
+        verbose_name_plural = "leituras de alertas de encerramento Claro"
+
+    def __str__(self):
+        return f"Alerta #{self.alert_id} lido por {self.user}"

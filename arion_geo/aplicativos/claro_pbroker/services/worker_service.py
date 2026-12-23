@@ -436,13 +436,22 @@ def worker_tick(*, now=None, portal_client=None, otrs_client=None, email_connect
         return None
     cfg = effective_claro_pbroker_config(integration)
 
-    # First check explicit queued job requests (manual collect / controlled reprocess)
+    # First check explicit queued job requests (manual collect / controlled reprocess / closed sync)
     pending_job = (
         ClaroPBrokerJobRequest.objects.filter(status=ClaroPBrokerJobRequest.Status.PENDING)
         .order_by("created_at", "pk")
         .first()
     )
     if pending_job is not None:
+        if pending_job.job_type == ClaroPBrokerJobRequest.JobType.SYNC_CLOSED:
+            from .closed_monitor import sync_closed_recs
+
+            return sync_closed_recs(
+                portal_client=portal_client,
+                force=True,
+                requested_by=pending_job.requested_by,
+                job_request=pending_job,
+            )
         if cfg["paused"]:
             return {"skipped": True, "reason": "paused"}
         return run_claro_pbroker_cycle(

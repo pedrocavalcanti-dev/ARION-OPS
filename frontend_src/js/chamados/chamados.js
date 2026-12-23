@@ -76,6 +76,7 @@
   const queueDialog = document.querySelector("[data-queue-dialog]");
   const detailTemplate = page.dataset.detailTemplate || "";
   const trackingTemplate = page.dataset.trackingTemplate || "";
+  const claroAlertReadTemplate = page.dataset.claroAlertReadTemplate || "";
   const manage = page.dataset.manage === "1";
   let openedTicketId = "";
   let lastFocus = null;
@@ -143,6 +144,64 @@
     queueDialog.showModal();
     input.focus();
     input.select();
+  };
+
+  const renderClaroClosure = (closure) => {
+    const host = drawer.querySelector("[data-claro-closure-banner]");
+    if (!host) return;
+    host.replaceChildren();
+    if (!closure) {
+      host.hidden = true;
+      return;
+    }
+    const card = document.createElement("section");
+    card.className = "drawer-claro-alert";
+    card.setAttribute("role", "alert");
+    appendText(card, "p", "ATENÇÃO — ENCERRADO NA CLARO", "drawer-claro-alert__kicker");
+    const grid = document.createElement("dl");
+    grid.className = "drawer-claro-alert__meta";
+    const rows = [
+      ["REC", closure.rec_id || "—"],
+      ["Data de encerramento", closure.closed_at_label || "Não informado"],
+      ["Fato", closure.fato || "Não informado"],
+      ["Causa", closure.causa || "Não informado"],
+      ["Ação", closure.acao || "Não informado"],
+    ];
+    rows.forEach(([label, val]) => {
+      const box = document.createElement("div");
+      appendText(box, "dt", label);
+      appendText(box, "dd", val);
+      grid.appendChild(box);
+    });
+    card.appendChild(grid);
+    appendText(
+      card,
+      "p",
+      "Este chamado permanece aberto no OTRS. Valide o encerramento e consulte a senha no Portal Claro.",
+      "drawer-claro-alert__note",
+    );
+    const actions = document.createElement("div");
+    actions.className = "drawer-claro-alert__actions";
+    if (closure.rec_id) {
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "ticket-claro-btn";
+      copyBtn.dataset.copyRec = closure.rec_id;
+      copyBtn.textContent = `Copiar REC ${closure.rec_id}`;
+      actions.appendChild(copyBtn);
+    }
+    if (closure.portal_url) {
+      const portalLink = document.createElement("a");
+      portalLink.className = "ticket-claro-btn ticket-claro-btn--subtle";
+      portalLink.href = closure.portal_url;
+      portalLink.target = "_blank";
+      portalLink.rel = "noopener noreferrer";
+      portalLink.textContent = "Abrir Portal Claro ↗";
+      actions.appendChild(portalLink);
+    }
+    card.appendChild(actions);
+    host.appendChild(card);
+    host.hidden = false;
   };
 
   const renderSummary = (data) => {
@@ -324,6 +383,7 @@
       if (!response.ok) throw new Error("Não foi possível carregar este chamado no seu escopo.");
       const data = await response.json();
       if (openedTicketId !== String(ticketId)) return;
+      renderClaroClosure(data.claro_closure || null);
       renderSummary(data);
       renderLinks(data.links || []);
       renderTrackingSummary(data);
@@ -405,6 +465,59 @@
   };
 
   document.addEventListener("click", (event) => {
+    const copyBtn = event.target.closest("[data-copy-rec]");
+    if (copyBtn) {
+      event.stopPropagation();
+      const recValue = copyBtn.dataset.copyRec || "";
+      if (recValue) {
+        const original = copyBtn.textContent;
+        const finishCopy = () => {
+          copyBtn.textContent = "REC copiada";
+          window.setTimeout(() => { copyBtn.textContent = original; }, 1600);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(recValue).then(finishCopy).catch(() => {});
+        } else {
+          const temp = document.createElement("textarea");
+          temp.value = recValue;
+          temp.setAttribute("readonly", "");
+          temp.style.position = "absolute";
+          temp.style.left = "-9999px";
+          document.body.appendChild(temp);
+          temp.select();
+          try { document.execCommand("copy"); finishCopy(); } catch (_) { /* ignore */ }
+          temp.remove();
+        }
+      }
+      return;
+    }
+
+    const openBtn = event.target.closest("[data-open-ticket]");
+    if (openBtn) {
+      event.stopPropagation();
+      lastFocus = openBtn;
+      loadDetail(openBtn.dataset.openTicket, true);
+      return;
+    }
+
+    const dismissAlertBtn = event.target.closest("[data-dismiss-claro-alert]");
+    if (dismissAlertBtn && claroAlertReadTemplate) {
+      event.stopPropagation();
+      const alertId = dismissAlertBtn.dataset.dismissClaroAlert;
+      dismissAlertBtn.disabled = true;
+      requestJSON(endpointFromTemplate(claroAlertReadTemplate, alertId), new FormData()).then(() => {
+        const item = dismissAlertBtn.closest("[data-claro-alert-item]");
+        if (item) item.remove();
+        const panel = document.querySelector("[data-claro-alerts-panel]");
+        if (panel && !panel.querySelector("[data-claro-alert-item]")) {
+          panel.remove();
+        }
+      }).catch(() => {
+        dismissAlertBtn.disabled = false;
+      });
+      return;
+    }
+
     const row = event.target.closest(".ticket-row[data-ticket-id]");
     if (row && !event.target.closest("a,button,select,input,textarea,form,label")) {
       lastFocus = row;

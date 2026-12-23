@@ -71,6 +71,20 @@ class ClaroPBrokerConfigurationForm(forms.Form):
         max_value=3600,
         initial=60,
     )
+    closed_monitor_enabled = forms.BooleanField(
+        label="Monitoramento de encerramentos na Claro (Ativo/Inativo)",
+        required=False,
+        initial=True,
+        help_text="Sincroniza somente leitura o endpoint de RECs encerradas e alerta quando o chamado OTRS ainda estiver aberto.",
+    )
+    closed_monitor_interval_seconds = forms.IntegerField(
+        label="Intervalo de sincronização de encerramentos (segundos)",
+        min_value=60,
+        max_value=3600,
+        initial=120,
+        required=False,
+        help_text="Recomendado 120s para equilibrar rapidez do alerta e cota compartilhada da API Claro.",
+    )
     timeout_seconds = forms.IntegerField(
         label="Timeout HTTP / Playwright (segundos)",
         min_value=5,
@@ -153,6 +167,7 @@ class ClaroPBrokerConfigurationForm(forms.Form):
                 "Habilite a integração antes de autorizar operações externas reais.",
             )
         cleaned["smtp_port"] = cleaned.get("smtp_port") or 587
+        cleaned["closed_monitor_interval_seconds"] = cleaned.get("closed_monitor_interval_seconds") or 120
         return cleaned
 
 

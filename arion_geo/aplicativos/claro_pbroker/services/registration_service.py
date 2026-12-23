@@ -69,6 +69,17 @@ def register_ticket_on_claro(
             return {"ok": False, "status": "blocked_discarded", "message": "REC cancelada não pode ser registrada."}
         if locked.state == ClaroPBrokerState.REGISTERED:
             return {"ok": True, "status": "already_registered", "record": locked}
+
+        from .closed_monitor import is_rec_confirmed_closed_in_mirror, reconcile_active_pbroker_records_with_closed
+
+        closed_mirror = is_rec_confirmed_closed_in_mirror(locked.rec_id)
+        if closed_mirror is not None:
+            reconcile_active_pbroker_records_with_closed(rec_ids=[locked.rec_id])
+            return {
+                "ok": False,
+                "status": "blocked_origin_closed",
+                "message": f"Registro bloqueado: REC {locked.rec_id} já consta confirmadamente encerrada (status F) no Portal Claro.",
+            }
         eligibility = evaluate_record_eligibility(locked, check_cmdb=False)
         if locked.state == ClaroPBrokerState.BLOCKED_DESIGNATION or not eligibility.eligible:
             previous_blocked = locked.state

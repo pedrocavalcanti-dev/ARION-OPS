@@ -486,7 +486,7 @@ class TicketQueueTests(TestCase):
         self.assertEqual(params["project"], ["Projeto A"])
         self.assertEqual(params["tab"], ["OPEN"])
         self.assertEqual(response.context["tab_counts"], {
-            "all": 3, "OPEN": 1, "PENDING": 1, "SCHEDULED": 1, "mine": 0, "unassigned": 3,
+            "all": 3, "OPEN": 1, "PENDING": 1, "SCHEDULED": 1, "mine": 0, "unassigned": 3, "claro_closed": 0,
         })
 
         response = self.client.get(reverse("chamados:index"), {"project": "Projeto A", "tab": "open"})

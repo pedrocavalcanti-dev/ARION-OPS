@@ -107,13 +107,14 @@ class DocumentationPortalTests(TestCase):
         self.assertContains(response, "ARION OPS 1.4.1")
         self.assertContains(response, "ARION OPS 1.4.2")
         self.assertContains(response, "ARION OPS 1.4.3")
+        self.assertContains(response, "ARION OPS 1.4.4")
         self.assertContains(response, "ARION OPS 1.2.0 — Identidade, Cockpit e Inteligência Operacional")
         self.assertContains(response, "data-pwa-update-version")
         self.assertContains(response, "Cockpit 2.0")
         self.assertContains(response, "Claro PBroker")
-        self.assertContains(response, 'id="release-v1.4.3"')
-        self.assertContains(response, "Vers&atilde;o carregada nesta p&aacute;gina: v1.4.3")
-        self.assertEqual(response.context["version"], "1.4.3")
+        self.assertContains(response, 'id="release-v1.4.4"')
+        self.assertContains(response, "Vers&atilde;o carregada nesta p&aacute;gina: v1.4.4")
+        self.assertEqual(response.context["version"], "1.4.4")
         self.assertEqual(response.context["current_release"]["version"], response.context["version"])
 
     def test_portal_receives_the_existing_saved_theme(self):

@@ -35,7 +35,7 @@ PAGE_SIZES = (25, 50, 100)
 RECURRENCE_DAYS = 30
 TAB_ALIASES = {
     "all": "all", "open": "OPEN", "pending": "PENDING", "scheduled": "SCHEDULED",
-    "mine": "mine", "unassigned": "unassigned",
+    "mine": "mine", "unassigned": "unassigned", "claro_closed": "claro_closed",
 }
 QUEUE_FILTER_KEYS = (
     "tab", "q", "otrs_status", "arion_status", "client", "project", "provider", "uf",
@@ -332,6 +332,14 @@ class TicketQueueService:
             )
             if query.isdigit():
                 ticket_match |= Q(external_id=int(query))
+            if user.is_superuser or user.has_perm("claro_pbroker.view_pbroker_closed_monitor"):
+                from aplicativos.claro_pbroker.models import ClaroPBrokerClosedRecord
+                rec_ticket_ids = ClaroPBrokerClosedRecord.objects.filter(
+                    Q(rec_id__icontains=query) | Q(operator_designation__icontains=query),
+                    correlation_status=ClaroPBrokerClosedRecord.CorrelationStatus.OPEN_IN_OTRS,
+                    otrs_ticket_external_id__isnull=False,
+                ).values("otrs_ticket_external_id")
+                ticket_match |= Q(external_id__in=rec_ticket_ids)
             link_match = related_links.filter(
                 Q(cmdb_link__designation__icontains=query)
                 | Q(cmdb_link__name__icontains=query)
@@ -392,6 +400,32 @@ class TicketQueueService:
             if item["_tracking_assignee_id"] is None:
                 unassigned_count += total
 
+        can_view_claro_closed = bool(
+            user.is_superuser or user.has_perm("claro_pbroker.view_pbroker_closed_monitor")
+        )
+        claro_closed_ticket_ids: set[int] = set()
+        claro_closed_alerts = []
+        if can_view_claro_closed:
+            from aplicativos.claro_pbroker.models import ClaroPBrokerClosedRecord
+            from aplicativos.claro_pbroker.services.closed_monitor import (
+                active_closed_map_for_ticket_ids,
+                unread_closed_alerts_for_user,
+            )
+
+            claro_closed_ticket_ids = set(
+                ClaroPBrokerClosedRecord.objects.filter(
+                    otrs_ticket_external_id__in=counts_qs.values("external_id"),
+                    correlation_status=ClaroPBrokerClosedRecord.CorrelationStatus.OPEN_IN_OTRS,
+                    portal_status="F",
+                    ticket_reaberto=False,
+                ).values_list("otrs_ticket_external_id", flat=True)
+            )
+            claro_closed_alerts = unread_closed_alerts_for_user(
+                user,
+                scoped_tickets.values("external_id"),
+            )
+        claro_closed_count = len(claro_closed_ticket_ids)
+
         if filters["otrs_status"]:
             ticket_query = ticket_query.filter(business_status=filters["otrs_status"])
 
@@ -399,6 +433,11 @@ class TicketQueueService:
             ticket_query = ticket_query.filter(_tracking_assignee_id=user.pk)
         elif filters["tab"] == "unassigned":
             ticket_query = ticket_query.filter(_tracking_assignee_id__isnull=True)
+        elif filters["tab"] == "claro_closed":
+            if can_view_claro_closed and claro_closed_ticket_ids:
+                ticket_query = ticket_query.filter(external_id__in=claro_closed_ticket_ids)
+            else:
+                ticket_query = ticket_query.none()
         elif filters["tab"] in ACTIVE_STATES:
             ticket_query = ticket_query.filter(business_status=filters["tab"])
 
@@ -407,9 +446,16 @@ class TicketQueueService:
         page = paginator.get_page(params.get("page", 1))
         page_tickets = list(page.object_list)
         page_ids = [ticket.pk for ticket in page_tickets]
+        page_external_ids = [ticket.external_id for ticket in page_tickets]
+        claro_closed_by_ext_id = (
+            active_closed_map_for_ticket_ids(page_external_ids)
+            if can_view_claro_closed and page_external_ids
+            else {}
+        )
+        from aplicativos.claro_pbroker.clients.claro_portal import DEFAULT_CLOSED_PORTAL_URL, TZ_BRASIL
         tracking_by_external_id = {
             row.ticket_external_id: row for row in TicketTracking.objects.filter(
-                ticket_external_id__in=[ticket.external_id for ticket in page_tickets],
+                ticket_external_id__in=page_external_ids,
             ).select_related("assigned_to")
         }
         page_relations = list(
@@ -430,6 +476,33 @@ class TicketQueueService:
             created = ticket.source_created_at
             elapsed = max(timedelta(0), now - created) if created else None
             aged = bool(elapsed and elapsed > timedelta(hours=24))
+            closed_obj = claro_closed_by_ext_id.get(ticket.external_id)
+            claro_closure = None
+            if closed_obj is not None:
+                since_closed = (
+                    max(timedelta(0), now - closed_obj.portal_closed_at)
+                    if closed_obj.portal_closed_at
+                    else None
+                )
+                claro_closure = {
+                    "rec_id": closed_obj.rec_id,
+                    "portal_closed_at": closed_obj.portal_closed_at,
+                    "closed_at_label": (
+                        timezone.localtime(closed_obj.portal_closed_at, TZ_BRASIL).strftime("%d/%m/%Y %H:%M")
+                        if closed_obj.portal_closed_at
+                        else "Não informado"
+                    ),
+                    "since_closed_label": format_age(since_closed) if since_closed is not None else "—",
+                    "fato": closed_obj.fato or "",
+                    "causa": closed_obj.causa or "",
+                    "acao": closed_obj.acao or "",
+                    "reason_summary": closed_obj.closure_reason_summary,
+                    "claro_designation": closed_obj.claro_designation or "",
+                    "operator_designation": closed_obj.operator_designation or "",
+                    "client_raw": closed_obj.client_raw or "",
+                    "canonical_project": closed_obj.canonical_project or "",
+                    "portal_url": DEFAULT_CLOSED_PORTAL_URL,
+                }
             rows.append({
                 "id": ticket.pk,
                 "external_id": ticket.external_id,
@@ -443,11 +516,11 @@ class TicketQueueService:
                 "status_label": STATUS_LABELS[ticket.business_status],
                 "status_class": STATUS_CLASSES[ticket.business_status],
                 "priority": ticket.priority_name or "Não informada",
-                "client": unique_clients[0] if unique_clients else "Não identificado",
+                "client": unique_clients[0] if unique_clients else (claro_closure["client_raw"] if claro_closure and claro_closure["client_raw"] else "Não identificado"),
                 "client_more": max(0, len(unique_clients) - 1),
-                "project": unique_projects[0] if unique_projects else "Não identificado",
+                "project": unique_projects[0] if unique_projects else (claro_closure["canonical_project"] if claro_closure and claro_closure["canonical_project"] else "Não identificado"),
                 "project_more": max(0, len(unique_projects) - 1),
-                "designation": primary.get("designation", "Link não identificado"),
+                "designation": primary.get("designation") or (claro_closure["operator_designation"] if claro_closure and claro_closure["operator_designation"] else "Link não identificado"),
                 "config_item_id": primary.get("config_item_id", ""),
                 "links_count": len(linked),
                 "provider": unique_providers[0] if unique_providers else "Não identificado",
@@ -458,6 +531,7 @@ class TicketQueueService:
                 "tracking": tracking,
                 "tracking_class": tracking["internal_status"].lower(),
                 "assigned_to_self": tracking["assigned_to_id"] == user.pk,
+                "claro_closure": claro_closure,
             })
 
         affected_count = count_affected_links(counts_qs, scoped_links)
@@ -471,10 +545,20 @@ class TicketQueueService:
             "page_size": page_size,
             "saved_filter_values": sanitize_queue_filters({**filters, "page_size": page_size}),
             "status_counts": status_counts,
-            "tab_counts": {"all": active_count, **status_counts, "mine": mine_count, "unassigned": unassigned_count},
+            "tab_counts": {
+                "all": active_count,
+                **status_counts,
+                "mine": mine_count,
+                "unassigned": unassigned_count,
+                "claro_closed": claro_closed_count,
+            },
             "active_count": active_count,
             "mine_count": mine_count,
             "unassigned_count": unassigned_count,
+            "claro_closed_count": claro_closed_count,
+            "can_view_claro_closed": can_view_claro_closed,
+            "claro_closed_alerts": claro_closed_alerts,
+            "claro_closed_portal_url": DEFAULT_CLOSED_PORTAL_URL,
             "affected_count": affected_count,
             "aged_count": aged_count,
             "recurrent_link_count": len(recurrent_link_ids),

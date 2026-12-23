@@ -1,6 +1,44 @@
 {
-  "current_version": "1.4.3",
+  "current_version": "1.4.4",
   "releases": [
+    {
+      "version": "1.4.4",
+      "released_at": "2026-12-23",
+      "title": "ARION OPS 1.4.4 — Monitoramento de RECs Encerradas na Claro",
+      "summary": "Adiciona monitoramento contínuo somente leitura das RECs encerradas no Portal Claro PBroker, correlação exata com chamados ainda abertos no OTRS (incluindo chamados abertos manualmente por analistas), nova aba Encerrados na Claro em Chamados, alertas operacionais internos deduplicados com resolução automática e proteção adicional contra disparos em RECs já encerradas.",
+      "sections": [
+        {
+          "category": "Monitoramento de RECs Encerradas na Claro",
+          "items": [
+            "Novo espelho local MySQL (ClaroPBrokerClosedRecord) alimentado pelo endpoint somente leitura GET /api/tickets/encerradas reutilizando integralmente as credenciais, autenticação e renovação de sessão do Claro PBroker — sem criar nova integração e sem persistir a senha de encerramento.",
+            "Sincronização integrada ao integration_worker (intervalo padrão de 120 segundos, configurável), com ordenação por data de encerramento (dh_fechamento), paginação controlada, consultas dirigidas para chamados ativos no OTRS, controle compartilhado de rate limit (X-RateLimit-Limit / X-RateLimit-Remaining), tratamento de HTTP 429 com backoff, lease dedicado e preservação do último snapshot válido.",
+            "Correlação estrita por número completo do chamado (Claro.chamado_operadora == OTRS.TicketNumber) com validação de designação e coerência temporal, encaminhando divergências para revisão sem gerar falsos positivos e identificando inclusive chamados abertos manualmente por analistas."
+          ]
+        },
+        {
+          "category": "Módulo Chamados e Alertas Operacionais",
+          "items": [
+            "Nova aba Encerrados na Claro em /chamados/ após Sem responsável, com contador dinâmico (subconjunto dos chamados ativos, sem somar novamente em Todos), tabela dedicada (Chamado OTRS, Cliente/projeto, Designação/BL, REC, Horário de encerramento, Tempo desde o encerramento, Motivo, Responsável) e ações Abrir chamado, Copiar REC e Abrir Portal Claro (https://nocclaro.com.br/pbroker/#/recs-encerradas).",
+            "Sinalização discreta Encerrado na Claro na fila geral e bloco de destaque ATENÇÃO — ENCERRADO NA CLARO no detalhamento do chamado com REC, data de encerramento, fato, causa e ação, sem jamais encerrar chamados automaticamente no OTRS.",
+            "Alertas operacionais internos deduplicados por ciclo de encerramento (ClaroPBrokerClosedAlert) com marcação individual de leitura sem remover a pendência da aba, resolução automática após fechamento no OTRS (reconciliado logo após o FAST/FULL) ou confirmação explícita de reabertura na Claro."
+          ]
+        },
+        {
+          "category": "Proteção da Automação, RBAC e Configuração",
+          "items": [
+            "Proteção da automação principal: RECs já encerradas na Claro são reconciliadas e bloqueadas contra envios de e-mail ou registros automáticos indevidos.",
+            "Nova permissão granular claro_pbroker.view_pbroker_closed_monitor integrada ao RBAC e Data Scope do módulo Chamados, e controles de Monitoramento de encerramentos (Ativo/Inativo, intervalo, telemetria, cota de rate limit e solicitação manual de sincronização) na tela Claro PBroker."
+          ]
+        },
+        {
+          "category": "Banco de Dados e Atualização Direta 1.4.2 → 1.4.4",
+          "items": [
+            "Migrations aditivas da 1.4.4: claro_pbroker.0005_alter_claropbrokerrecord_options_and_more e integracoes.0027_alter_integrationrun_operation (somadas às 0002–0004 do claro_pbroker na atualização direta a partir da 1.4.2).",
+            "Procedimento completo de atualização Windows Server (1.4.2 → 1.4.4) ajustado para porta 8100 (Waitress e Cloudflare Tunnel), preservando integralmente o banco MySQL de produção."
+          ]
+        }
+      ]
+    },
     {
       "version": "1.4.3",
       "released_at": "2026-12-23",

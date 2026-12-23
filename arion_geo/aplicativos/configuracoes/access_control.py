@@ -37,10 +37,11 @@ CANCELLATION_PERMISSIONS = tuple(code for code, _label in CANCELLATION_PERMISSIO
 from aplicativos.claro_pbroker.models import PERMISSIONS as CLARO_PBROKER_PERMISSION_CATALOG
 CLARO_PBROKER_PERMISSIONS = tuple(code for code, _label in CLARO_PBROKER_PERMISSION_CATALOG)
 
-CLARO_PBROKER_VIEW_PERMS = ("access_pbroker_panel", "view_pbroker_recs")
+CLARO_PBROKER_VIEW_PERMS = ("access_pbroker_panel", "view_pbroker_recs", "view_pbroker_closed_monitor")
 CLARO_PBROKER_ANALYST_PERMS = (
     "access_pbroker_panel",
     "view_pbroker_recs",
+    "view_pbroker_closed_monitor",
     "assign_pbroker_recs",
     "collect_pbroker_recs",
     "send_pbroker_email",
@@ -154,6 +155,12 @@ def bootstrap_access(*, using="default"):
             ]
             if pbroker_grants and not group.permissions.filter(codename="access_pbroker_panel").exists():
                 group.permissions.add(*pbroker_grants)
+            elif (
+                "view_pbroker_closed_monitor" in codenames
+                and "view_pbroker_closed_monitor" in available
+                and not group.permissions.filter(codename="view_pbroker_closed_monitor").exists()
+            ):
+                group.permissions.add(available["view_pbroker_closed_monitor"])
         default_mode = GroupDataScope.Mode.ALL if name == GROUP_SYSTEM_ADMIN else GroupDataScope.Mode.CUSTOM
         GroupDataScope.objects.using(using).get_or_create(group=group, defaults={"mode": default_mode})
 def is_system_admin(user):

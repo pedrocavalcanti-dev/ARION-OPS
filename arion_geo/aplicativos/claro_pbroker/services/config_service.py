@@ -48,6 +48,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "smtp_port": 587,
     "smtp_use_tls": True,
     "smtp_username": "",
+    "closed_monitor_enabled": True,
+    "closed_monitor_interval_seconds": 120,
+    "closed_monitor_pages_per_cycle": 2,
+    "closed_monitor_active_probe_limit": 25,
 }
 
 
@@ -82,6 +86,16 @@ def effective_claro_pbroker_config(integration: Integration | None = None) -> di
     if provider not in {"simulated", "smtp_custom", "brevo_smtp"}:
         provider = "simulated"
     merged["email_provider"] = provider
+    merged["closed_monitor_enabled"] = bool(merged.get("closed_monitor_enabled", True))
+    merged["closed_monitor_interval_seconds"] = max(
+        60, min(int(merged.get("closed_monitor_interval_seconds") or 120), 3600)
+    )
+    merged["closed_monitor_pages_per_cycle"] = max(
+        1, min(int(merged.get("closed_monitor_pages_per_cycle") or 2), 10)
+    )
+    merged["closed_monitor_active_probe_limit"] = max(
+        0, min(int(merged.get("closed_monitor_active_probe_limit", 25) or 0), 60)
+    )
     return merged
 
 

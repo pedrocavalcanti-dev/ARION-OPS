@@ -227,3 +227,31 @@ body.has-ticket-drawer { overflow:hidden; }
 .ticket-drawer>header h2 a:hover { color:var(--accent-blue); }
 @media (max-width:1100px) { .ticket-header-actions { justify-content:flex-start; }.ticket-link-title { max-width:190px; } }
 @media (max-width:700px) { .ticket-header-actions { align-items:flex-start; flex-direction:column; }.saved-queue-popover { left:0; right:auto; }.ticket-header-actions .tickets-sync { font-size:10px; } }
+
+/* Monitoramento de RECs encerradas na Claro (1.4.4) */
+.ticket-tab--claro-closed.has-pending b { padding:2px 6px; border-radius:999px; background:color-mix(in srgb,var(--warning) 18%,transparent); color:var(--warning); font-weight:700; }
+.ticket-row--claro-closed td:first-child { box-shadow:inset 3px 0 0 var(--warning); }
+.ticket-claro-closed-pill { display:inline-flex; align-items:center; gap:4px; margin-top:5px; padding:2px 7px; border:1px solid color-mix(in srgb,var(--warning) 42%,var(--border-primary)); border-radius:999px; background:color-mix(in srgb,var(--warning) 11%,transparent); color:var(--warning); font-size:9px; font-weight:600; white-space:nowrap; }
+.ticket-mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; }
+.ticket-claro-reason { display:block; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-secondary); }
+.ticket-claro-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.ticket-claro-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-height:28px; padding:0 9px; border:1px solid var(--border-strong); border-radius:7px; color:var(--text-primary); background:var(--surface-hover); text-decoration:none; cursor:pointer; font:inherit; font-size:10px; font-weight:600; white-space:nowrap; }
+.ticket-claro-btn:hover { border-color:var(--accent-blue); color:var(--text-primary); }
+.ticket-claro-btn--subtle { border-color:var(--border-primary); color:var(--text-secondary); background:var(--surface-primary); font-weight:500; }
+.ticket-claro-btn--subtle:hover { border-color:var(--border-strong); color:var(--text-primary); }
+.ticket-claro-alerts { margin-bottom:16px; padding:13px 15px; border:1px solid color-mix(in srgb,var(--warning) 36%,var(--border-primary)); border-radius:var(--radius-md); background:color-mix(in srgb,var(--warning) 7%,var(--surface-primary)); }
+.ticket-claro-alerts__head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px 14px; margin-bottom:10px; }
+.ticket-claro-alerts__head strong { color:var(--text-primary); font-size:12px; }
+.ticket-claro-alerts__head span { color:var(--text-muted); font-size:10px; }
+.ticket-claro-alerts__list { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.ticket-claro-alert-item { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 14px; padding:10px 12px; border:1px solid var(--border-primary); border-radius:9px; background:var(--surface-primary); }
+.ticket-claro-alert-item__copy strong { display:block; color:var(--warning); font-size:11px; margin-bottom:2px; }
+.ticket-claro-alert-item__copy p { margin:0; color:var(--text-secondary); font-size:11px; line-height:1.45; }
+.ticket-claro-alert-item__actions { display:flex; flex-wrap:wrap; gap:6px; }
+.drawer-claro-alert { margin:14px 0 4px; padding:13px 14px; border:1px solid color-mix(in srgb,var(--warning) 44%,var(--border-primary)); border-left:3px solid var(--warning); border-radius:10px; background:color-mix(in srgb,var(--warning) 8%,var(--surface-primary)); }
+.drawer-claro-alert__kicker { margin:0 0 10px; color:var(--warning); font-size:10px; font-weight:700; letter-spacing:.08em; }
+.drawer-claro-alert__meta { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; margin:0 0 10px; }
+.drawer-claro-alert__meta dt { color:var(--text-muted); font-size:9px; text-transform:uppercase; letter-spacing:.05em; }
+.drawer-claro-alert__meta dd { margin:2px 0 0; color:var(--text-primary); font-size:11px; font-weight:500; overflow-wrap:anywhere; }
+.drawer-claro-alert__note { margin:0 0 10px; color:var(--text-secondary); font-size:11px; line-height:1.45; }
+.drawer-claro-alert__actions { display:flex; flex-wrap:wrap; gap:8px; }

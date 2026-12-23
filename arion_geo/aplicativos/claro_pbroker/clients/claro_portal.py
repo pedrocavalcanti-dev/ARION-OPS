@@ -7,7 +7,7 @@ backoff, 18-field payload preservation, and simulation support.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone as dt_timezone
 import json
 import logging
@@ -17,7 +17,7 @@ import socket
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 TZ_BRASIL = ZoneInfo("America/Sao_Paulo")
 
 DEFAULT_PORTAL_URL = "https://nocclaro.com.br/pbroker/#/"
+DEFAULT_CLOSED_PORTAL_URL = "https://nocclaro.com.br/pbroker/#/recs-encerradas"
 DEFAULT_LOGIN_URL = "https://nocclaro.com.br/pbroker/#/login"
 DEFAULT_API_BASE_URL = "https://nocclaro.com.br/Webservice/pbrokerApi/api"
 
@@ -123,6 +124,14 @@ class ClaroPBrokerUnavailableError(ClaroPBrokerError):
     safe_message = "O Portal Claro está temporariamente indisponível."
 
 
+class ClaroPBrokerRateLimitError(ClaroPBrokerUnavailableError):
+    safe_message = "Limite de requisições da API do Portal Claro atingido (HTTP 429); nova tentativa agendada com backoff."
+
+    def __init__(self, *args, retry_after_seconds: int | None = None, **kwargs):
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(*args, **kwargs)
+
+
 class ClaroPBrokerTimeoutError(ClaroPBrokerError):
     safe_message = "Tempo limite excedido ao comunicar com o Portal Claro."
 
@@ -204,6 +213,17 @@ def unwrap_rec_detail(data: Any) -> dict[str, Any] | None:
         else:
             break
     return current
+
+
+def strip_closed_rec_secrets(row: dict[str, Any]) -> dict[str, Any]:
+    """Strip closing password and any credential-like fields from closed REC payloads."""
+    if not isinstance(row, dict):
+        return {}
+    return {
+        key: value
+        for key, value in row.items()
+        if not any(forbidden in str(key).casefold() for forbidden in ("senha", "password", "token", "secret"))
+    }
 
 
 def sanitize_observacao(value: Any) -> str:
@@ -479,9 +499,17 @@ def validate_registration_payload(payload: dict[str, Any]) -> list[str]:
 class HTTPResponseData:
     status_code: int
     body_text: str
+    headers: dict[str, str] = field(default_factory=dict)
 
     def json(self) -> Any:
         return json.loads(self.body_text) if self.body_text else {}
+
+    def header(self, name: str, default: str = "") -> str:
+        needle = name.casefold()
+        for key, value in (self.headers or {}).items():
+            if str(key).casefold() == needle:
+                return str(value)
+        return default
 
 
 @dataclass(frozen=True)
@@ -540,6 +568,39 @@ class ClaroPortalClient:
         self._session_user_name: str = ""
         self._session_company: str = ""
         self._closed = False
+        self._rate_limit_limit: int | None = None
+        self._rate_limit_remaining: int | None = None
+        self._rate_limit_retry_after: int | None = None
+        self._rate_limit_observed_at: float = 0.0
+
+    def rate_limit_snapshot(self) -> dict[str, Any]:
+        return {
+            "limit": self._rate_limit_limit,
+            "remaining": self._rate_limit_remaining,
+            "retry_after_seconds": self._rate_limit_retry_after,
+            "observed_at": self._rate_limit_observed_at or None,
+        }
+
+    def _record_rate_limit(self, response: HTTPResponseData) -> None:
+        if not isinstance(response, HTTPResponseData):
+            return
+        raw_limit = response.header("X-RateLimit-Limit")
+        raw_rem = response.header("X-RateLimit-Remaining")
+        raw_retry = response.header("Retry-After")
+        updated = False
+        if raw_limit.isdigit():
+            self._rate_limit_limit = int(raw_limit)
+            updated = True
+        if raw_rem.isdigit():
+            self._rate_limit_remaining = int(raw_rem)
+            updated = True
+        if raw_retry.isdigit():
+            self._rate_limit_retry_after = int(raw_retry)
+            updated = True
+        elif response.status_code != 429:
+            self._rate_limit_retry_after = None
+        if updated:
+            self._rate_limit_observed_at = time.time()
 
     def __enter__(self) -> "ClaroPortalClient":
         return self
@@ -581,26 +642,44 @@ class ClaroPortalClient:
         validated_url = self._validate_https_url(url)
         req_timeout = int(timeout or self.timeout_seconds)
         if self._http_requester is not None:
-            return self._http_requester(
+            resp = self._http_requester(
                 method=method,
                 url=validated_url,
                 payload=payload,
                 headers=headers or {},
                 timeout=req_timeout,
             )
+            self._record_rate_limit(resp)
+            return resp
         body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = Request(validated_url, data=body_bytes, headers=headers or {}, method=method.upper())
         try:
             with urlopen(req, timeout=req_timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
-                return HTTPResponseData(status_code=int(getattr(resp, "status", 200)), body_text=raw)
+                safe_headers = {
+                    k: v for k, v in (resp.headers.items() if resp.headers else [])
+                    if str(k).casefold() in {"x-ratelimit-limit", "x-ratelimit-remaining", "retry-after", "date"}
+                }
+                result = HTTPResponseData(
+                    status_code=int(getattr(resp, "status", 200)),
+                    body_text=raw,
+                    headers=safe_headers,
+                )
+                self._record_rate_limit(result)
+                return result
         except HTTPError as exc:
             raw = ""
             try:
                 raw = exc.read().decode("utf-8", errors="replace")
             except Exception:
                 pass
-            return HTTPResponseData(status_code=int(exc.code), body_text=raw)
+            safe_headers = {
+                k: v for k, v in (exc.headers.items() if exc.headers else [])
+                if str(k).casefold() in {"x-ratelimit-limit", "x-ratelimit-remaining", "retry-after", "date"}
+            }
+            result = HTTPResponseData(status_code=int(exc.code), body_text=raw, headers=safe_headers)
+            self._record_rate_limit(result)
+            return result
         except (TimeoutError, socket.timeout):
             raise ClaroPBrokerTimeoutError(error_code="http_timeout") from None
         except URLError as exc:
@@ -741,6 +820,20 @@ class ClaroPortalClient:
                 self.authenticate(force_refresh=True)
                 continue
 
+            if response.status_code == 429:
+                retry_raw = response.header("Retry-After")
+                retry_after = int(retry_raw) if retry_raw.isdigit() else None
+                last_error = ClaroPBrokerRateLimitError(
+                    error_code="http_429",
+                    http_status=429,
+                    retry_after_seconds=retry_after,
+                )
+                if attempt < attempts_total:
+                    delay = min(float(retry_after) if retry_after is not None else (self.backoff_base_seconds * (2 ** attempt)), 15.0)
+                    self._sleep(max(0.5, delay))
+                    continue
+                raise last_error
+
             if response.status_code in (502, 503, 504):
                 last_error = ClaroPBrokerUnavailableError(
                     error_code=f"http_{response.status_code}",
@@ -818,6 +911,69 @@ class ClaroPortalClient:
         else:
             rows = []
         return [item for item in rows if isinstance(item, dict)]
+
+    def list_closed_recs(
+        self,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+        sort_by: str = "dh_fechamento",
+        sort_desc: int = 1,
+        num_recup: str | None = None,
+        chamado_operadora: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only query to GET /api/tickets/encerradas with password stripping & rate limit metadata."""
+        params: dict[str, str] = {
+            "page": str(max(1, int(page or 1))),
+            "per_page": str(max(1, min(int(per_page or 100), 100))),
+            "sort_by": str(sort_by or "dh_fechamento").strip(),
+            "sort_desc": "1" if int(sort_desc) else "0",
+        }
+        if num_recup:
+            params["num_recup"] = str(num_recup).strip()
+        if chamado_operadora:
+            params["chamado_operadora"] = str(chamado_operadora).strip()
+        path = f"tickets/encerradas?{urlencode(params)}"
+        response = self._request_with_retry("GET", path, allow_retry=True)
+        if response.status_code == 401:
+            raise ClaroPBrokerAuthError(error_code="http_401", http_status=401)
+        if response.status_code == 429:
+            retry_raw = response.header("Retry-After")
+            raise ClaroPBrokerRateLimitError(
+                error_code="http_429",
+                http_status=429,
+                retry_after_seconds=int(retry_raw) if retry_raw.isdigit() else None,
+            )
+        if response.status_code != 200:
+            raise ClaroPBrokerUnavailableError(error_code=f"http_{response.status_code}", http_status=response.status_code)
+        try:
+            data = response.json()
+        except (ValueError, TypeError):
+            raise ClaroPBrokerError(
+                error_code="invalid_json_closed",
+                safe_message="A API do Portal Claro retornou resposta JSON inválida no endpoint de RECs encerradas.",
+            ) from None
+        if isinstance(data, dict):
+            raw_rows = data.get("rows", data.get("chamados", []))
+            total_val = data.get("total")
+            try:
+                total = int(total_val) if total_val is not None else len(raw_rows)
+            except (TypeError, ValueError):
+                total = len(raw_rows)
+        elif isinstance(data, list):
+            raw_rows = data
+            total = len(raw_rows)
+        else:
+            raw_rows = []
+            total = 0
+        sanitized_rows = [strip_closed_rec_secrets(item) for item in raw_rows if isinstance(item, dict)]
+        return {
+            "total": total,
+            "page": int(params["page"]),
+            "per_page": int(params["per_page"]),
+            "rows": sanitized_rows,
+            "rate_limit": self.rate_limit_snapshot(),
+        }
 
     def get_rec_detail(self, num_recup: str) -> dict[str, Any] | None:
         safe_id = quote(str(num_recup or "").strip(), safe="")
@@ -1008,10 +1164,14 @@ class SimulatedClaroPortalClient(ClaroPortalClient):
         self,
         *,
         fixtures: list[dict[str, Any]] | None = None,
+        closed_fixtures: list[dict[str, Any]] | None = None,
         edit_fault: Exception | None = None,
         list_fault: Exception | None = None,
+        closed_fault: Exception | None = None,
         detail_overrides: dict[str, dict[str, Any]] | None = None,
         post_edit_commit: bool = True,
+        rate_limit_limit: int = 200,
+        rate_limit_remaining: int = 190,
     ):
         super().__init__(
             username="sim-user",
@@ -1023,11 +1183,20 @@ class SimulatedClaroPortalClient(ClaroPortalClient):
             key = str(item.get("num_recup", "")).strip()
             if key:
                 self._store[key] = dict(item)
+        self._closed_store: list[dict[str, Any]] = [
+            strip_closed_rec_secrets(dict(item))
+            for item in (closed_fixtures or [])
+            if isinstance(item, dict)
+        ]
         self._edit_fault = edit_fault
         self._list_fault = list_fault
+        self._closed_fault = closed_fault
         self._detail_overrides = dict(detail_overrides or {})
         self._post_edit_commit = post_edit_commit
+        self._rate_limit_limit = rate_limit_limit
+        self._rate_limit_remaining = rate_limit_remaining
         self.submitted_payloads: list[dict[str, Any]] = []
+        self.closed_queries: list[dict[str, Any]] = []
 
     def authenticate(self, *, force_refresh: bool = False) -> bool:
         self._token = "simulated-session-token"
@@ -1061,6 +1230,50 @@ class SimulatedClaroPortalClient(ClaroPortalClient):
         if self._list_fault:
             raise self._list_fault
         return [dict(item) for item in self._store.values()]
+
+    def list_closed_recs(
+        self,
+        *,
+        page: int = 1,
+        per_page: int = 100,
+        sort_by: str = "dh_fechamento",
+        sort_desc: int = 1,
+        num_recup: str | None = None,
+        chamado_operadora: str | None = None,
+    ) -> dict[str, Any]:
+        self.closed_queries.append({
+            "page": page,
+            "per_page": per_page,
+            "sort_by": sort_by,
+            "sort_desc": sort_desc,
+            "num_recup": num_recup,
+            "chamado_operadora": chamado_operadora,
+        })
+        if self._closed_fault:
+            raise self._closed_fault
+        items = [strip_closed_rec_secrets(dict(i)) for i in self._closed_store]
+        if num_recup:
+            needle = str(num_recup).strip()
+            items = [i for i in items if str(i.get("num_recup", "")).strip() == needle]
+        if chamado_operadora:
+            needle = str(chamado_operadora).strip()
+            items = [i for i in items if str(i.get("chamado_operadora", "")).strip() == needle]
+        if sort_by in {"dh_fechamento", "data_abertura"}:
+            items.sort(key=lambda r: str(r.get(sort_by) or ""), reverse=bool(sort_desc))
+        total = len(items)
+        p = max(1, int(page or 1))
+        pp = max(1, min(int(per_page or 100), 100))
+        start = (p - 1) * pp
+        sliced = items[start : start + pp]
+        if self._rate_limit_remaining is not None and self._rate_limit_remaining > 0:
+            self._rate_limit_remaining -= 1
+        return {
+            "total": total,
+            "page": p,
+            "per_page": pp,
+            "rows": sliced,
+            "rate_limit": self.rate_limit_snapshot(),
+        }
 
     def get_rec_detail(self, num_recup: str) -> dict[str, Any] | None:
         key = str(num_recup or "").strip()

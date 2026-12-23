@@ -81,11 +81,11 @@ def index(request):
     show_sync_error = bool(sync and sync.last_error and sync.last_error_at and
                            (not last_success or sync.last_error_at > last_success))
     tab_urls = {}
-    for tab in ("all", "OPEN", "PENDING", "SCHEDULED", "mine", "unassigned"):
+    for tab in ("all", "OPEN", "PENDING", "SCHEDULED", "mine", "unassigned", "claro_closed"):
         tab_params = QueryDict("", mutable=True)
         for key, value in data["saved_filter_values"].items():
             if value not in (None, ""):
-                if tab in {"all", "OPEN", "PENDING", "SCHEDULED"} and key == "otrs_status":
+                if tab in {"all", "OPEN", "PENDING", "SCHEDULED", "claro_closed"} and key == "otrs_status":
                     continue
                 tab_params.setlist(key, ["1" if value is True else "0" if value is False else str(value)])
         tab_params["tab"] = tab
@@ -205,6 +205,40 @@ def detail(request, external_id):
         if tracking and tracking.next_action_at else "",
         "revision": tracking.revision if tracking else 0,
     }
+    claro_closure = None
+    if request.user.is_superuser or request.user.has_perm("claro_pbroker.view_pbroker_closed_monitor"):
+        from aplicativos.claro_pbroker.clients.claro_portal import DEFAULT_CLOSED_PORTAL_URL, TZ_BRASIL
+        from aplicativos.claro_pbroker.models import ClaroPBrokerClosedRecord
+
+        closed_obj = (
+            ClaroPBrokerClosedRecord.objects.filter(
+                otrs_ticket_external_id=ticket.external_id,
+                portal_status="F",
+                ticket_reaberto=False,
+            )
+            .order_by("-portal_closed_at", "-last_synced_at")
+            .first()
+        )
+        if closed_obj is not None:
+            since_closed = (
+                max(timedelta(0), timezone.now() - closed_obj.portal_closed_at)
+                if closed_obj.portal_closed_at
+                else None
+            )
+            claro_closure = {
+                "rec_id": closed_obj.rec_id,
+                "closed_at_label": (
+                    timezone.localtime(closed_obj.portal_closed_at, TZ_BRASIL).strftime("%d/%m/%Y %H:%M")
+                    if closed_obj.portal_closed_at
+                    else "Não informado"
+                ),
+                "since_closed_label": format_age(since_closed) if since_closed is not None else "—",
+                "fato": closed_obj.fato or "Não informado",
+                "causa": closed_obj.causa or "Não informado",
+                "acao": closed_obj.acao or "Não informado",
+                "portal_url": DEFAULT_CLOSED_PORTAL_URL,
+                "is_open_in_otrs": business_status in ACTIVE_STATES and ticket.is_present_in_queue,
+            }
     return JsonResponse({
         "ticket": {
             "external_id": ticket.external_id,
@@ -274,8 +308,27 @@ def detail(request, external_id):
             }) if linked else "",
             "cockpit": reverse("cockpit") + "?" + urlencode({"ticket_search": ticket.ticket_number}),
         },
+        "claro_closure": claro_closure,
         "recurrence_days": RECURRENCE_DAYS,
     })
+
+
+@login_required
+@access_required("view_operational_tickets")
+@require_POST
+def claro_alert_read(request, alert_id):
+    if not (request.user.is_superuser or request.user.has_perm("claro_pbroker.view_pbroker_closed_monitor")):
+        return JsonResponse({"ok": False, "message": "Sem permissão para consultar alertas de encerramento Claro."}, status=403)
+    from aplicativos.claro_pbroker.models import ClaroPBrokerClosedAlert, ClaroPBrokerClosedAlertRead
+
+    scoped_ticket_ids = TicketQueryService.business_open(request.user).values("external_id")
+    alert = get_object_or_404(
+        ClaroPBrokerClosedAlert,
+        pk=alert_id,
+        otrs_ticket_external_id__in=scoped_ticket_ids,
+    )
+    ClaroPBrokerClosedAlertRead.objects.get_or_create(alert=alert, user=request.user)
+    return JsonResponse({"ok": True, "alert_id": alert.pk})
 
 
 @login_required

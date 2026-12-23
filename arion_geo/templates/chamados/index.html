@@ -4,7 +4,7 @@
 {% block body_class %}tickets-layout{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/chamados/chamados.css' %}">{% endblock %}
 {% block content %}
-<section class="tickets-page" aria-labelledby="tickets-title" data-detail-template="{% url 'chamados:detail' 0 %}" data-tracking-template="{% url 'chamados:tracking_update' 0 %}" data-base-template="{% url 'base_links:index' %}" data-views-action="{{ queue_views_action_url }}" data-active-saved-view="{{ active_saved_view_id }}" data-manage="{% if perms.configuracoes.manage_operational_tickets %}1{% else %}0{% endif %}" data-current-user="{{ request.user.pk }}">
+<section class="tickets-page" aria-labelledby="tickets-title" data-detail-template="{% url 'chamados:detail' 0 %}" data-tracking-template="{% url 'chamados:tracking_update' 0 %}" data-claro-alert-read-template="{% url 'chamados:claro_alert_read' 0 %}" data-base-template="{% url 'base_links:index' %}" data-views-action="{{ queue_views_action_url }}" data-active-saved-view="{{ active_saved_view_id }}" data-manage="{% if perms.configuracoes.manage_operational_tickets %}1{% else %}0{% endif %}" data-current-user="{{ request.user.pk }}">
   <header class="tickets-heading brand-decoration brand-decoration--heading">
     <div><p class="section-kicker">NOC ATACADO <span>/</span> CHAMADOS</p><h1 id="tickets-title">Fila operacional</h1><p>Acompanhe e organize os chamados ativos · OTRS e CMDB em espelhos locais</p></div>
     <div class="ticket-header-actions">
@@ -41,7 +41,32 @@
     <a class="{% if filters.tab == 'SCHEDULED' %}is-active{% endif %}" href="{{ tab_urls.SCHEDULED }}">Agendados <b>{{ tab_counts.SCHEDULED|intcomma }}</b></a>
     <a class="{% if filters.tab == 'mine' %}is-active{% endif %}" href="{{ tab_urls.mine }}">Meus <b data-tab-count="mine" data-count="{{ mine_count }}">{{ mine_count|intcomma }}</b></a>
     <a class="{% if filters.tab == 'unassigned' %}is-active{% endif %}" href="{{ tab_urls.unassigned }}">Sem responsável <b data-tab-count="unassigned" data-count="{{ unassigned_count }}">{{ unassigned_count|intcomma }}</b></a>
+    {% if can_view_claro_closed %}<a class="ticket-tab--claro-closed{% if filters.tab == 'claro_closed' %} is-active{% endif %}{% if claro_closed_count %} has-pending{% endif %}" href="{{ tab_urls.claro_closed }}">Encerrados na Claro <b data-tab-count="claro_closed" data-count="{{ claro_closed_count }}">{{ claro_closed_count|intcomma }}</b></a>{% endif %}
   </nav>
+
+  {% if can_view_claro_closed and claro_closed_alerts %}
+  <section class="ticket-claro-alerts" aria-label="Alertas de chamados encerrados na Claro" data-claro-alerts-panel>
+    <div class="ticket-claro-alerts__head">
+      <strong>Chamados encerrados na Claro aguardando validação no OTRS</strong>
+      <span>Marcar como lido oculta apenas este aviso; o chamado permanece na aba Encerrados na Claro enquanto continuar aberto no OTRS.</span>
+    </div>
+    <ul class="ticket-claro-alerts__list">
+      {% for alert in claro_closed_alerts %}
+      <li class="ticket-claro-alert-item" data-claro-alert-item="{{ alert.pk }}">
+        <div class="ticket-claro-alert-item__copy">
+          <strong>{{ alert.title }}</strong>
+          <p>{{ alert.message }}</p>
+        </div>
+        <div class="ticket-claro-alert-item__actions">
+          <button type="button" class="ticket-claro-btn" data-open-ticket="{{ alert.otrs_ticket_external_id }}">Abrir chamado</button>
+          <button type="button" class="ticket-claro-btn ticket-claro-btn--subtle" data-copy-rec="{{ alert.closed_record.rec_id }}">Copiar REC {{ alert.closed_record.rec_id }}</button>
+          <button type="button" class="ticket-claro-btn ticket-claro-btn--subtle" data-dismiss-claro-alert="{{ alert.pk }}">Marcar como lido</button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 
   <form class="ticket-filters" method="get" action="{% url 'chamados:index' %}">
     <input type="hidden" name="tab" value="{{ filters.tab }}">
@@ -79,11 +104,27 @@
   </form>
   <div class="ticket-active-filter-chips" data-ticket-active-filters aria-label="Filtros ativos" hidden></div>
 
-  <div class="ticket-list-header"><div><h2>Fila ativa</h2><span>{{ page.paginator.count|intcomma }} chamados no recorte</span></div><label>Por página <select data-page-size><option value="25"{% if page_size == 25 %} selected{% endif %}>25</option><option value="50"{% if page_size == 50 %} selected{% endif %}>50</option><option value="100"{% if page_size == 100 %} selected{% endif %}>100</option></select></label></div>
+  <div class="ticket-list-header"><div><h2>{% if filters.tab == 'claro_closed' %}Encerrados na Claro · OTRS ativo{% else %}Fila ativa{% endif %}</h2><span>{{ page.paginator.count|intcomma }} chamados no recorte</span></div><label>Por página <select data-page-size><option value="25"{% if page_size == 25 %} selected{% endif %}>25</option><option value="50"{% if page_size == 50 %} selected{% endif %}>50</option><option value="100"{% if page_size == 100 %} selected{% endif %}>100</option></select></label></div>
   <div class="ticket-table-wrap">
+    {% if filters.tab == 'claro_closed' %}
+    <table class="ticket-table ticket-table--claro-closed">
+      <thead><tr><th>Chamado OTRS</th><th>Cliente / projeto</th><th>Designação / BL</th><th>REC</th><th>Encerramento Claro</th><th>Desde o encerramento</th><th>Motivo do encerramento</th><th>Responsável</th><th>Ações</th></tr></thead>
+      <tbody>{% for row in rows %}<tr class="ticket-row ticket-row--claro-closed" data-ticket-id="{{ row.external_id }}" tabindex="0" role="button" aria-label="Abrir detalhes do chamado {{ row.ticket_number }}">
+        <td data-label="Chamado OTRS">{% if row.otrs_url %}<a class="ticket-number-link" href="{{ row.otrs_url }}" target="_blank" rel="noopener noreferrer" data-external-ticket>{{ row.ticket_number }} <span aria-hidden="true">↗</span></a>{% else %}<strong>{{ row.ticket_number }}</strong>{% endif %}<small>{{ row.status_label }} · aberto {{ row.source_created_at|date:'d/m/Y H:i'|default:'Sem data' }}</small></td>
+        <td data-label="Cliente / projeto"><strong><span class="ticket-client ticket-client--{{ row.client|slugify }}">{{ row.client }}</span></strong><small>{{ row.project }}</small></td>
+        <td data-label="Designação / BL"><strong class="ticket-link-title" title="{{ row.title }}">{{ row.designation }}</strong><small>{% if row.claro_closure.claro_designation %}{{ row.claro_closure.claro_designation }}{% else %}{{ row.city }}{% if row.city and row.state %} · {% endif %}{{ row.state }}{% endif %}</small></td>
+        <td data-label="REC"><strong class="ticket-mono">{{ row.claro_closure.rec_id }}</strong></td>
+        <td data-label="Encerramento Claro"><strong>{{ row.claro_closure.closed_at_label }}</strong></td>
+        <td data-label="Desde o encerramento"><span class="ticket-age is-old">{{ row.claro_closure.since_closed_label }}</span></td>
+        <td data-label="Motivo do encerramento"><span class="ticket-claro-reason" title="{{ row.claro_closure.reason_summary }}">{{ row.claro_closure.reason_summary }}</span></td>
+        <td data-label="Responsável"><small>{% if row.tracking.assigned_to %}{{ row.tracking.assigned_to.get_full_name|default:row.tracking.assigned_to.username }}{% else %}Sem responsável{% endif %}</small></td>
+        <td data-label="Ações"><div class="ticket-claro-actions"><button type="button" class="ticket-claro-btn" data-open-ticket="{{ row.external_id }}">Abrir chamado</button><button type="button" class="ticket-claro-btn ticket-claro-btn--subtle" data-copy-rec="{{ row.claro_closure.rec_id }}">Copiar REC</button><a class="ticket-claro-btn ticket-claro-btn--subtle" href="{{ row.claro_closure.portal_url }}" target="_blank" rel="noopener noreferrer">Portal Claro ↗</a></div></td>
+      </tr>{% empty %}<tr><td class="ticket-empty" colspan="9"><strong>Nenhum chamado ativo com encerramento pendente na Claro.</strong><span>Quando a Claro finalizar uma REC cujo chamado permaneça aberto no OTRS, ela será exibida aqui para validação manual.</span><a href="{{ tab_urls.all }}">Voltar para Todos</a></td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}
     <table class="ticket-table"><thead><tr><th>Chamado</th><th>Cliente / projeto</th><th>Link / local</th><th>Provider / ISP</th><th>Acompanhamento ARION</th><th title="Aging operacional ARION; não representa necessariamente SLA contratual">Aging ⓘ</th><th>Ação</th></tr></thead>
-      <tbody>{% for row in rows %}<tr class="ticket-row" data-ticket-id="{{ row.external_id }}" tabindex="0" role="button" aria-label="Abrir detalhes ARION do chamado {{ row.ticket_number }}">
-        <td data-label="Chamado">{% if row.otrs_url %}<a class="ticket-number-link" href="{{ row.otrs_url }}" target="_blank" rel="noopener noreferrer" data-external-ticket>{{ row.ticket_number }} <span aria-hidden="true">↗</span></a>{% else %}<strong>{{ row.ticket_number }}</strong>{% endif %}<small>{{ row.source_created_at|date:'d/m/Y H:i'|default:'Sem data' }}</small></td>
+      <tbody>{% for row in rows %}<tr class="ticket-row{% if row.claro_closure %} ticket-row--claro-closed{% endif %}" data-ticket-id="{{ row.external_id }}" tabindex="0" role="button" aria-label="Abrir detalhes ARION do chamado {{ row.ticket_number }}">
+        <td data-label="Chamado">{% if row.otrs_url %}<a class="ticket-number-link" href="{{ row.otrs_url }}" target="_blank" rel="noopener noreferrer" data-external-ticket>{{ row.ticket_number }} <span aria-hidden="true">↗</span></a>{% else %}<strong>{{ row.ticket_number }}</strong>{% endif %}<small>{{ row.source_created_at|date:'d/m/Y H:i'|default:'Sem data' }}</small>{% if row.claro_closure %}<span class="ticket-claro-closed-pill" title="REC {{ row.claro_closure.rec_id }} encerrada na Claro em {{ row.claro_closure.closed_at_label }}">Encerrado na Claro</span>{% endif %}</td>
         <td data-label="Cliente / projeto"><strong><span class="ticket-client ticket-client--{{ row.client|slugify }}">{{ row.client }}</span></strong><small>{{ row.project }}</small></td>
         <td data-label="Link / local"><strong class="ticket-link-title" title="{{ row.title }}">{{ row.designation }}</strong><small title="{{ row.title }}">{{ row.city }}{% if row.city and row.state %} · {% endif %}{{ row.state }}{% if row.links_count > 1 %} · +{{ row.links_count|add:'-1' }} links{% endif %}</small></td>
         <td data-label="Provider / ISP"><strong>{{ row.provider }}{% if row.provider_more %} <small>+{{ row.provider_more }} ISP</small>{% endif %}</strong></td>
@@ -93,6 +134,7 @@
         <td data-label="A&#231;&#227;o"><span class="ticket-open-action">Abrir <span aria-hidden="true">→</span></span></td>
       </tr>{% empty %}<tr><td class="ticket-empty" colspan="7"><strong>Nenhum chamado ativo encontrado.</strong><span>A fila operacional está sem chamados dentro dos filtros selecionados.</span><a href="{{ clear_url }}">Limpar filtros</a></td></tr>{% endfor %}</tbody>
     </table>
+    {% endif %}
   </div>
   <footer class="ticket-pagination"><span>Página {{ page.number }} de {{ page.paginator.num_pages|default:1 }}</span><div>{% if page.has_previous %}<a href="{{ pagination_urls.previous }}">Anterior</a>{% endif %}{% if page.has_next %}<a href="{{ pagination_urls.next }}">Próxima</a>{% endif %}</div></footer>
 </section>
@@ -110,6 +152,7 @@
   <header><div><p class="section-kicker">DETALHE DO CHAMADO</p><h2 id="ticket-drawer-title"><a data-drawer-ticket-link target="_blank" rel="noopener noreferrer" hidden></a><span data-drawer-ticket-number></span></h2></div><button type="button" class="drawer-close" data-drawer-close aria-label="Fechar">&times;</button></header>
   <div class="drawer-loading" data-drawer-loading>Carregando detalhes…</div>
   <div class="drawer-content" data-drawer-content hidden>
+    <div data-claro-closure-banner hidden></div>
     <div data-ticket-summary></div>
     <section><h3>Identidade operacional: links relacionados</h3><div data-ticket-links></div></section>
     <section class="drawer-tracking"><h3>Acompanhamento ARION</h3><div class="drawer-meta" data-tracking-summary></div><div class="drawer-assignee" data-drawer-assignee-panel><div><span>Responsável</span><strong data-drawer-assignee>Sem responsável</strong></div><div><button class="ticket-assume" type="button" data-drawer-assume hidden>Assumir chamado</button><button class="ticket-assume" type="button" data-drawer-unassign hidden>Desassumir</button></div></div><form class="drawer-manage" data-tracking-form data-manage-section hidden>{% csrf_token %}<label>Status ARION<select name="internal_status" required></select></label><label>Responsável ARION<select name="assigned_to"><option value="">Sem responsável</option></select></label><label>Prioridade ARION<select name="internal_priority"><option value="">Sem prioridade</option></select></label><label>Próxima ação ARION<input type="datetime-local" name="next_action_at"></label><input type="hidden" name="revision"><button class="button-primary" type="submit">Salvar acompanhamento</button></form></section>

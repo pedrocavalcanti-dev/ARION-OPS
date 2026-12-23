@@ -8,7 +8,7 @@ O **ARION OPS** centraliza a exploração operacional diária dos circuitos sinc
 
 O sistema opera sobre espelhos locais sincronizados em modo somente leitura a partir das fontes oficiais, mantendo a navegação rápida e desacoplada da latência dos sistemas externos.
 
-A versão registrada no catálogo central é **1.4.3**. Consulte a [nota técnica da 1.4.3](docs/08-releases/v1.4.3.md), a [documentação do Claro PBroker](docs/06-integracoes-e-dados/claro-pbroker.md) e o [roteiro de atualização Windows 1.4.3](docs/08-releases/v1.4.3-implantacao-windows.md). A publicação do código no GitHub não executa deploy nem transporta dados históricos.
+A versão registrada no catálogo central é **1.4.4**. Consulte a [nota técnica da 1.4.4](docs/08-releases/v1.4.4.md), a [nota técnica da 1.4.3](docs/08-releases/v1.4.3.md), a [documentação do Claro PBroker](docs/06-integracoes-e-dados/claro-pbroker.md) e o [roteiro de atualização Windows 1.4.2 → 1.4.4 (porta 8100)](docs/08-releases/v1.4.4-implantacao-windows.md). A publicação do código no GitHub não executa deploy nem transporta dados históricos.
 
 ## Objetivo
 
@@ -18,7 +18,7 @@ Reduzir a fragmentação entre consultas operacionais e oferecer visão consolid
 
 - **Cancelamentos (`/cancelamentos/`):** triagem humana OTRS, fluxo operacional, responsáveis, pendências, histórico e valores informados; [Dashboard Gerencial](docs/05-funcionalidades/cancelamentos-dashboard.md) dedicado em `/cancelamentos/dashboard/`.
 - **Dashboard (`/dashboard/`):** visão executiva de links, chamados e séries temporais.
-- **Chamados (`/chamados/`):** fila operacional do NOC com acompanhamento interno (`TicketTracking`), notas, prioridade local e histórico.
+- **Chamados (`/chamados/`):** fila operacional do NOC com acompanhamento interno (`TicketTracking`), notas, prioridade local, histórico, aba **Encerrados na Claro** (alertando RECs finalizadas na Claro com chamado ainda ativo no OTRS) e alertas internos deduplicados.
 - **Cockpit (`/cockpit/`):** Cockpit 2.0 com navegação histórica ilimitada, busca inteligente estilo Mapa GEO, ledger exato de backlog (`Backlog final = Backlog inicial + Entradas − Saídas`), calendário mensal com detalhamento diário, análise **Planta CMDB × Chamados**, views salvas e exportações CSV/PDF/XLSX.
 - **Claro PBroker (`/claro-pbroker/`):** integração nativa e homologada de automação de RECs da Claro (substituição definitiva do ARION Broker legado), com coleta automática, validação CMDB, envio via Brevo SMTP com modelo HTML oficial, correlação inequívoca de tickets OTRS via ServiceUp API, registro automático confirmado por releitura na Claro, reenvio manual auditado e permissões granulares.
 - **Mapa (`/mapa/`):** distribuição geográfica por UF, modos operacionais e detalhamento estadual com Mapbox GL JS.

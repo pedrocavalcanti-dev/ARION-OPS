@@ -28,6 +28,7 @@ from .models import (
     ClaroPBrokerRecord,
     ClaroPBrokerState,
 )
+from .services.closed_monitor import closed_monitor_summary
 from .services.config_service import (
     build_claro_portal_client,
     claro_pbroker_env_notice,
@@ -161,6 +162,7 @@ def _detail_context(request, *, active_tab="overview", form=None):
         "administration": True,
         "integration": integration,
         "pbroker": summary,
+        "closed_monitor": closed_monitor_summary(request.user),
         "cfg": cfg,
         "form": form,
         "form_error_summary": _form_error_summary(form),
@@ -390,15 +392,16 @@ def claro_pbroker_enqueue(request):
     _require_any_perm(request, "configuracoes.run_integrations", "claro_pbroker.collect_pbroker_recs")
     integration = get_claro_pbroker_integration()
     cfg = effective_claro_pbroker_config(integration)
-    if cfg["paused"]:
-        messages.warning(request, "Claro PBroker está pausado. Retome as execuções antes de enfileirar novos ciclos.")
-        return redirect(f"{redirect('configuracoes:integracoes:claro-pbroker').url}?tab=operation")
     job_type = str(request.POST.get("job_type") or ClaroPBrokerJobRequest.JobType.COLLECT).strip().upper()
     if job_type not in {
         ClaroPBrokerJobRequest.JobType.COLLECT,
         ClaroPBrokerJobRequest.JobType.FULL_CYCLE,
+        ClaroPBrokerJobRequest.JobType.SYNC_CLOSED,
     }:
         job_type = ClaroPBrokerJobRequest.JobType.COLLECT
+    if cfg["paused"] and job_type != ClaroPBrokerJobRequest.JobType.SYNC_CLOSED:
+        messages.warning(request, "Claro PBroker está pausado. Retome as execuções antes de enfileirar novos ciclos.")
+        return redirect(f"{redirect('configuracoes:integracoes:claro-pbroker').url}?tab=operation")
     job = enqueue_job_request(job_type, requested_by=request.user)
     AuditService.record(
         request=request,

@@ -64,12 +64,14 @@ class Command(BaseCommand):
                     break
                 if options.get("claro_pbroker_only"):
                     self._claro_pbroker(timezone.now())
+                    self._claro_pbroker_closed(timezone.now())
                 else:
                     if not options.get("geo_only"):
                         self._schedule_once(timezone.now())
                         self._backlog_history(timezone.now())
                         self._cancellation_intake()
                         self._claro_pbroker(timezone.now())
+                        self._claro_pbroker_closed(timezone.now())
                     self._geo_intelligence()
                 cycles+=1
                 if options["once"] or (options.get("max_cycles",0)>0 and cycles>=options["max_cycles"]):
@@ -110,6 +112,21 @@ class Command(BaseCommand):
                 ))
         except Exception as exc:
             self.stderr.write(self.style.WARNING("[CLARO PBROKER] " + self._safe_error_summary(exc)))
+
+    def _claro_pbroker_closed(self, now):
+        from aplicativos.claro_pbroker.services.closed_monitor import closed_monitor_tick
+        try:
+            outcome = closed_monitor_tick(now=now)
+            if outcome and not outcome.get("skipped") and not outcome.get("failed"):
+                self.stdout.write(self.style.SUCCESS(
+                    f"[CLARO ENCERRADAS] processadas={outcome.get('rows_processed', 0)} "
+                    f"otrs_abertos={outcome.get('open_in_otrs', 0)} "
+                    f"alertas_novos={outcome.get('alerts_created', 0)} "
+                    f"resolvidos={outcome.get('resolved', 0)} "
+                    f"reabertas={outcome.get('reopened_confirmed', 0)}"
+                ))
+        except Exception as exc:
+            self.stderr.write(self.style.WARNING("[CLARO ENCERRADAS] " + self._safe_error_summary(exc)))
 
     def _schedule_once(self, now):
         from aplicativos.integracoes.clients.factory import (
@@ -317,6 +334,12 @@ class Command(BaseCommand):
                 state.last_full_success_at = state.last_success_at
             state.save()
             self.stdout.write(self.style.SUCCESS(self._format_summary(key, details, state.last_duration_ms)))
+            if key in ("otrs_fast", "otrs_full"):
+                try:
+                    from aplicativos.claro_pbroker.services.closed_monitor import reconcile_closed_records_with_otrs
+                    reconcile_closed_records_with_otrs(now=state.last_success_at)
+                except Exception as rec_exc:
+                    self.stderr.write(self.style.WARNING("[CLARO ENCERRADAS] " + self._safe_error_summary(rec_exc)))
         except Exception as exc:
             state.refresh_from_db()
             state.last_error_at = timezone.now()

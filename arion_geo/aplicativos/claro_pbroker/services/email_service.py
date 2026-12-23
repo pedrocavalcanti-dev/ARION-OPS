@@ -579,6 +579,17 @@ def dispatch_solicitation_email(
         if locked.state == ClaroPBrokerState.DISCARDED:
             return {"ok": False, "status": "blocked_discarded", "message": "REC cancelada/descartada não pode enviar e-mail."}
 
+        from .closed_monitor import is_rec_confirmed_closed_in_mirror, reconcile_active_pbroker_records_with_closed
+
+        closed_mirror = is_rec_confirmed_closed_in_mirror(locked.rec_id)
+        if closed_mirror is not None:
+            reconcile_active_pbroker_records_with_closed(rec_ids=[locked.rec_id])
+            return {
+                "ok": False,
+                "status": "blocked_origin_closed",
+                "message": f"Envio bloqueado: REC {locked.rec_id} já consta confirmadamente encerrada (status F) no Portal Claro.",
+            }
+
         eligibility = evaluate_record_eligibility(locked, check_cmdb=False)
         is_ineligible = locked.state == ClaroPBrokerState.BLOCKED_DESIGNATION or not eligibility.eligible
         allow_exceptional = bool(

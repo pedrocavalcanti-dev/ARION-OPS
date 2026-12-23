@@ -164,7 +164,7 @@
           <h2>Autorizações e segurança</h2>
         </div>
       </div>
-      {% for field in form %}{% if field.name == "enabled" or field.name == "simulation_mode" or field.name == "allow_real_external" %}
+      {% for field in form %}{% if field.name == "enabled" or field.name == "simulation_mode" or field.name == "allow_real_external" or field.name == "closed_monitor_enabled" %}
       <div class="brevo-toggle-item">
         <div class="brevo-toggle-row">
           <div><label for="{{ field.id_for_label }}">{{ field.label }}</label>{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}</div>
@@ -173,6 +173,15 @@
         {% if field.errors %}<div class="brevo-toggle-errors">{{ field.errors }}</div>{% endif %}
       </div>
       {% endif %}{% endfor %}
+      <div class="integration-form-grid">
+        {% for field in form %}{% if field.name == "closed_monitor_interval_seconds" %}
+        <div class="integration-field{% if field.errors %} has-error{% endif %}">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+          <div class="integration-control">{{ field }}{{ field.errors }}</div>
+          {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+        </div>
+        {% endif %}{% endfor %}
+      </div>
       <div class="integration-warning-box">
         <strong>Separação segura:</strong> com <em>Modo de simulação</em> desligado e a integração habilitada, a <strong>coleta real somente leitura</strong> do Portal Claro já funciona. Envios reais de e-mail e registro de Ticket# na Claro exigem também a autorização explícita acima e permanecem sujeitos à aprovação individual enquanto o modo operacional estiver em <strong>Manual</strong>.
       </div>
@@ -264,6 +273,32 @@
   </div>
 </section>
 <section class="settings-section integration-section">
+  <div class="settings-section-heading">
+    <div>
+      <h2>Monitoramento de RECs encerradas na Claro</h2>
+      <p>Correlação somente leitura com o espelho local OTRS para alertar chamados ainda abertos. Nunca encerra tickets automaticamente nem armazena senha de encerramento.</p>
+    </div>
+  </div>
+  <dl class="integration-overview-facts">
+    <div><dt>Monitoramento de encerramentos</dt><dd>{% if closed_monitor.enabled %}Ativo{% else %}Inativo{% endif %}</dd></div>
+    <div><dt>Intervalo de sincronização</dt><dd>{{ closed_monitor.interval_seconds }} s</dd></div>
+    <div><dt>Última coleta</dt><dd>{% if closed_monitor.last_sync_at %}{{ closed_monitor.last_sync_at|date:"d/m/Y H:i:s" }}{% else %}Ainda não sincronizado{% endif %}</dd></div>
+    <div><dt>RECs encerradas sincronizadas</dt><dd>{{ closed_monitor.total_synced }}</dd></div>
+    <div><dt>Chamados pendentes de encerramento</dt><dd><a href="{% url 'chamados:index' %}?tab=claro_closed">{{ closed_monitor.pending_closure_count }} aberto(s) no OTRS</a>{% if closed_monitor.review_count %} · {{ closed_monitor.review_count }} em revisão{% endif %}</dd></div>
+    <div><dt>Cota API Claro (rate limit)</dt><dd>{% if closed_monitor.rate_limit.limit %}{{ closed_monitor.rate_limit.remaining|default:"—" }} / {{ closed_monitor.rate_limit.limit }} req/min{% else %}Aguardando leitura{% endif %}</dd></div>
+    <div><dt>Última falha</dt><dd>{% if closed_monitor.last_error %}<span class="integration-error-copy">{{ closed_monitor.last_error }}</span>{% else %}Nenhuma falha recente{% endif %}</dd></div>
+  </dl>
+  <div class="integration-actions">
+    {% if can_run %}
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
+      <input type="hidden" name="job_type" value="SYNC_CLOSED">
+      <button class="settings-button" type="submit">Solicitar sincronização</button>
+    </form>
+    {% endif %}
+    <a class="integration-button" href="{% url 'chamados:index' %}?tab=claro_closed">Abrir aba Encerrados na Claro</a>
+  </div>
+</section>
+<section class="settings-section integration-section">
   <div class="settings-section-heading"><div><h2>Histórico recente de execuções</h2><p>Resultados sanitizados sem tokens, cookies ou senhas.</p></div></div>
   {% include "integracoes/_run_list.html" with run_list=runs %}
 </section>
@@ -286,6 +321,10 @@
     <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
       <input type="hidden" name="job_type" value="FULL_CYCLE">
       <button class="integration-button" type="submit"{% if cfg.paused %} disabled{% endif %}>Enfileirar ciclo controlado</button>
+    </form>
+    <form method="post" action="{% url 'configuracoes:integracoes:claro-pbroker-enqueue' %}">{% csrf_token %}
+      <input type="hidden" name="job_type" value="SYNC_CLOSED">
+      <button class="integration-button" type="submit">Solicitar sincronização de encerradas</button>
     </form>
     {% endif %}
     {% if can_manage %}
